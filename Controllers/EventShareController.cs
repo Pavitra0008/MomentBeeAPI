@@ -1,0 +1,102 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using MomentBee.Api.Data;
+using MomentBee.Api.Data.Entities;
+
+namespace MomentBee.Api.Controllers;
+
+[ApiController]
+[Route("api/events/{eventId:guid}/share-link")]
+[Authorize]
+public sealed class EventShareController(MomentBeeDbContext db) : ControllerBase
+{
+    public sealed record ShareLinkResponse(string Token, DateTimeOffset? ExpiresAt);
+    public sealed record CreateShareLinkRequest(int? ExpiresInDays = 30);
+
+    [HttpPost]
+    public async Task<ActionResult<ShareLinkResponse>> Create(Guid eventId, CreateShareLinkRequest request, CancellationToken cancellationToken)
+    {
+        if (request.ExpiresInDays is < 1 or > 365)
+            return BadRequest(new { error = "Link expiry must be between 1 and 365 days, or omitted for no expiry." });
+        var subject = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        if (!Guid.TryParse(subject, out var photographerId)) return Unauthorized();
+
+        var eventEntity = await db.Events.SingleOrDefaultAsync(
+            x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted",
+            cancellationToken);
+        if (eventEntity is null) return NotFound();
+        if (eventEntity.Status is "archived" or "deleting")
+            return Conflict(new { error = "Archived events cannot have an active guest link." });
+
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = request.ExpiresInDays.HasValue ? now.AddDays(request.ExpiresInDays.Value) : (DateTimeOffset?)null;
+        if (eventEntity.RetentionUntil.HasValue && (!expiresAt.HasValue || eventEntity.RetentionUntil < expiresAt))
+            expiresAt = eventEntity.RetentionUntil;
+        var activeLinks = await db.EventAccessLinks
+            .Where(x => x.EventId == eventId && x.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var link in activeLinks) link.RevokedAt = now;
+
+        var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
+        var tokenHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+        var accessLink = new EventAccessLink
+        {
+            EventId = eventId,
+            TokenHash = tokenHash,
+            ExpiresAt = expiresAt,
+            CreatedAt = now
+        };
+
+        eventEntity.GuestGalleryEnabled = true;
+        eventEntity.Status = "active";
+        eventEntity.UpdatedAt = now;
+        db.EventAccessLinks.Add(accessLink);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return Ok(new ShareLinkResponse(token, accessLink.ExpiresAt));
+    }
+}
+
+[ApiController]
+[AllowAnonymous]
+[Route("api/gallery")]
+public sealed class PublicGalleryController(MomentBeeDbContext db) : ControllerBase
+{
+    public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt);
+    public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, IReadOnlyList<PublicPhoto> Photos);
+
+    [HttpGet("{token}")]
+    public async Task<ActionResult<PublicGallery>> Get(string token, CancellationToken cancellationToken)
+    {
+        if (token.Length is < 32 or > 128) return NotFound();
+        var tokenHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+        var now = DateTimeOffset.UtcNow;
+        var accessLink = await db.EventAccessLinks.AsNoTracking()
+            .Where(x => x.TokenHash == tokenHash && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > now))
+            .Select(x => new { x.EventId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (accessLink is null) return NotFound();
+
+        var gallery = await db.Events.AsNoTracking()
+            .Where(x => x.Id == accessLink.EventId && x.Status == "active" && x.GuestGalleryEnabled)
+            .Select(x => new PublicGallery(
+                x.Id,
+                x.Name,
+                x.Location,
+                x.EventType,
+                x.EventDate,
+                x.Timezone,
+                x.Photos.Where(photo => photo.Status == "ready")
+                    .OrderByDescending(photo => photo.CreatedAt)
+                    .Select(photo => new PublicPhoto(photo.Id, photo.OriginalFilename, photo.CreatedAt))
+                    .ToArray()))
+            .SingleOrDefaultAsync(cancellationToken);
+        return gallery is null ? NotFound() : Ok(gallery);
+    }
+}

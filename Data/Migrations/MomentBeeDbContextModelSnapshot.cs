@@ -118,8 +118,16 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<DateOnly?>("EventDate")
                         .HasColumnType("date");
 
+                    b.Property<string>("EventType")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
                     b.Property<bool>("GuestGalleryEnabled")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("Location")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
 
                     b.Property<string>("Name")
                         .IsRequired()

@@ -18,18 +18,22 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
 
     public sealed record CreateEventRequest(
         [property: Required, StringLength(200, MinimumLength = 1)] string Name,
+        [property: StringLength(160)] string? Location,
+        [property: StringLength(80)] string? EventType,
         DateOnly? EventDate,
         [property: Required, StringLength(64, MinimumLength = 1)] string Timezone,
         bool GuestGalleryEnabled = false);
 
     public sealed record UpdateEventRequest(
         [property: Required, StringLength(200, MinimumLength = 1)] string Name,
+        [property: StringLength(160)] string? Location,
+        [property: StringLength(80)] string? EventType,
         DateOnly? EventDate,
         [property: Required, StringLength(64, MinimumLength = 1)] string Timezone,
         bool GuestGalleryEnabled);
 
     public sealed record EventResponse(
-        Guid Id, string Name, DateOnly? EventDate, string Timezone, string Status,
+        Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, string Status,
         bool GuestGalleryEnabled, DateTimeOffset? RetentionUntil, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
     public sealed record EventPage(IReadOnlyList<EventResponse> Items, string? NextCursor, bool HasMore);
@@ -82,6 +86,8 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
         {
             PhotographerId = photographerId,
             Name = request.Name.Trim(),
+            Location = request.Location?.Trim(),
+            EventType = request.EventType?.Trim(),
             EventDate = request.EventDate,
             Timezone = timezone,
             GuestGalleryEnabled = request.GuestGalleryEnabled,
@@ -113,6 +119,8 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
             return Conflict(new { error = "Archived or deleting events cannot be edited." });
 
         entity.Name = request.Name.Trim();
+        entity.Location = request.Location?.Trim();
+        entity.EventType = request.EventType?.Trim();
         entity.EventDate = request.EventDate;
         entity.Timezone = request.Timezone.Trim();
         entity.GuestGalleryEnabled = request.GuestGalleryEnabled;
@@ -128,6 +136,26 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
     [HttpPost("{eventId:guid}/archive")]
     public Task<ActionResult<EventResponse>> Archive(Guid eventId, CancellationToken cancellationToken) =>
         SetStatus(eventId, "archived", cancellationToken);
+
+    [HttpDelete("{eventId:guid}")]
+    public async Task<IActionResult> Delete(Guid eventId, CancellationToken cancellationToken)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        var entity = await db.Events.SingleOrDefaultAsync(
+            x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted",
+            cancellationToken);
+        if (entity is null) return NotFound();
+
+        var now = DateTimeOffset.UtcNow;
+        entity.Status = "deleted";
+        entity.GuestGalleryEnabled = false;
+        entity.UpdatedAt = now;
+        var links = await db.EventAccessLinks.Where(x => x.EventId == eventId && x.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var link in links) link.RevokedAt = now;
+        await db.SaveChangesAsync(cancellationToken);
+        return NoContent();
+    }
 
     private async Task<ActionResult<EventResponse>> SetStatus(Guid eventId, string status, CancellationToken cancellationToken)
     {
@@ -148,7 +176,7 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
     }
 
     private static EventResponse ToResponse(Event entity) => new(
-        entity.Id, entity.Name, entity.EventDate, entity.Timezone, entity.Status,
+        entity.Id, entity.Name, entity.Location, entity.EventType, entity.EventDate, entity.Timezone, entity.Status,
         entity.GuestGalleryEnabled, entity.RetentionUntil, entity.CreatedAt, entity.UpdatedAt);
 
     private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>
