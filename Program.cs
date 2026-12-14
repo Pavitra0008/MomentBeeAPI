@@ -9,6 +9,8 @@ using System.Text.RegularExpressions;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
+// Keep secrets supplied by the process environment authoritative over local JSON settings.
+builder.Configuration.AddEnvironmentVariables();
 
 // Add services to the container.
 
