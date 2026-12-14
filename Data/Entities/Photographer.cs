@@ -9,4 +9,6 @@ public sealed class Photographer
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<ExternalIdentity> ExternalIdentities { get; set; } = [];
     public ICollection<Event> Events { get; set; } = [];
+    public ICollection<PlanEntitlement> PlanEntitlements { get; set; } = [];
+    public ICollection<DownloadJob> DownloadJobs { get; set; } = [];
 }

@@ -9,6 +9,10 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
     public DbSet<ExternalIdentity> ExternalIdentities => Set<ExternalIdentity>();
     public DbSet<Event> Events => Set<Event>();
     public DbSet<EventAccessLink> EventAccessLinks => Set<EventAccessLink>();
+    public DbSet<Photo> Photos => Set<Photo>();
+    public DbSet<PlanEntitlement> PlanEntitlements => Set<PlanEntitlement>();
+    public DbSet<DownloadJob> DownloadJobs => Set<DownloadJob>();
+    public DbSet<DownloadJobPhoto> DownloadJobPhotos => Set<DownloadJobPhoto>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -55,6 +59,63 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.HasIndex(x => new { x.EventId, x.ExpiresAt });
             entity.HasOne(x => x.Event).WithMany(x => x.AccessLinks)
                 .HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Photo>(entity =>
+        {
+            entity.ToTable("photos", table =>
+            {
+                table.HasCheckConstraint("ck_photos_size_positive", "\"SizeBytes\" > 0");
+                table.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('processing','ready','failed','deleting','deleted')");
+                table.HasCheckConstraint("ck_photos_width_positive", "\"Width\" IS NULL OR \"Width\" > 0");
+                table.HasCheckConstraint("ck_photos_height_positive", "\"Height\" IS NULL OR \"Height\" > 0");
+            });
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ObjectKey).HasMaxLength(1024).IsRequired();
+            entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.OriginalFilename).HasMaxLength(512);
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.HasIndex(x => new { x.EventId, x.Status, x.CreatedAt, x.Id }).IsDescending(false, false, true, true);
+            entity.HasIndex(x => new { x.UploadedByPhotographerId, x.CreatedAt });
+            entity.HasOne(x => x.Event).WithMany(x => x.Photos).HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.UploadedByPhotographer).WithMany().HasForeignKey(x => x.UploadedByPhotographerId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<PlanEntitlement>(entity =>
+        {
+            entity.ToTable("plan_entitlements", table => table.HasCheckConstraint("ck_plan_entitlements_status", "\"Status\" IN ('active','past_due','cancelled','expired')"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.PlanCode).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.HasIndex(x => new { x.PhotographerId, x.Status, x.ExpiresAt });
+            entity.HasOne(x => x.Photographer).WithMany(x => x.PlanEntitlements).HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DownloadJob>(entity =>
+        {
+            entity.ToTable("download_jobs", table =>
+            {
+                table.HasCheckConstraint("ck_download_jobs_scope", "\"Scope\" IN ('selected','all_event')");
+                table.HasCheckConstraint("ck_download_jobs_status", "\"Status\" IN ('queued','processing','ready','failed','expired','cancelled')");
+                table.HasCheckConstraint("ck_download_jobs_photo_count", "\"PhotoCount\" > 0");
+                table.HasCheckConstraint("ck_download_jobs_requester", "(\"RequestedByPhotographerId\" IS NOT NULL) <> (\"RequesterAccessLinkId\" IS NOT NULL)");
+            });
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Scope).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.ArchiveObjectKey).HasMaxLength(1024);
+            entity.HasIndex(x => new { x.Status, x.CreatedAt });
+            entity.HasOne(x => x.Event).WithMany(x => x.DownloadJobs).HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.RequestedByPhotographer).WithMany(x => x.DownloadJobs).HasForeignKey(x => x.RequestedByPhotographerId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.RequesterAccessLink).WithMany(x => x.DownloadJobs).HasForeignKey(x => x.RequesterAccessLinkId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DownloadJobPhoto>(entity =>
+        {
+            entity.ToTable("download_job_photos");
+            entity.HasKey(x => new { x.DownloadJobId, x.PhotoId });
+            entity.HasOne(x => x.DownloadJob).WithMany(x => x.Photos).HasForeignKey(x => x.DownloadJobId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Photo).WithMany(x => x.DownloadJobs).HasForeignKey(x => x.PhotoId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

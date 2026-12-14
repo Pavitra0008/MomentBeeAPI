@@ -22,6 +22,90 @@ namespace MomentBee.Api.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ArchiveObjectKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<long?>("ArchiveSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("PhotoCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("RequestedByPhotographerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RequesterAccessLinkId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId");
+
+                    b.HasIndex("RequestedByPhotographerId");
+
+                    b.HasIndex("RequesterAccessLinkId");
+
+                    b.HasIndex("Status", "CreatedAt");
+
+                    b.ToTable("download_jobs", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_download_jobs_photo_count", "\"PhotoCount\" > 0");
+
+                            t.HasCheckConstraint("ck_download_jobs_requester", "(\"RequestedByPhotographerId\" IS NOT NULL) <> (\"RequesterAccessLinkId\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_download_jobs_scope", "\"Scope\" IN ('selected','all_event')");
+
+                            t.HasCheckConstraint("ck_download_jobs_status", "\"Status\" IN ('queued','processing','ready','failed','expired','cancelled')");
+                        });
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJobPhoto", b =>
+                {
+                    b.Property<Guid>("DownloadJobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PhotoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("DownloadJobId", "PhotoId");
+
+                    b.HasIndex("PhotoId");
+
+                    b.ToTable("download_job_photos", (string)null);
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.Event", b =>
                 {
                     b.Property<Guid>("Id")
@@ -140,6 +224,74 @@ namespace MomentBee.Api.Data.Migrations
                     b.ToTable("external_identities", (string)null);
                 });
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.Photo", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CapturedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("Height")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ObjectKey")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<string>("OriginalFilename")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UploadedByPhotographerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("Width")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UploadedByPhotographerId", "CreatedAt");
+
+                    b.HasIndex("EventId", "Status", "CreatedAt", "Id")
+                        .IsDescending(false, false, true, true);
+
+                    b.ToTable("photos", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_photos_height_positive", "\"Height\" IS NULL OR \"Height\" > 0");
+
+                            t.HasCheckConstraint("ck_photos_size_positive", "\"SizeBytes\" > 0");
+
+                            t.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('processing','ready','failed','deleting','deleted')");
+
+                            t.HasCheckConstraint("ck_photos_width_positive", "\"Width\" IS NULL OR \"Width\" > 0");
+                        });
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.Photographer", b =>
                 {
                     b.Property<Guid>("Id")
@@ -164,6 +316,91 @@ namespace MomentBee.Api.Data.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("photographers", (string)null);
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PlanEntitlement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("CanDownloadAllEventPhotos")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("PhotographerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PlanCode")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("StartsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PhotographerId", "Status", "ExpiresAt");
+
+                    b.ToTable("plan_entitlements", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_plan_entitlements_status", "\"Status\" IN ('active','past_due','cancelled','expired')");
+                        });
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJob", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Event", "Event")
+                        .WithMany("DownloadJobs")
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MomentBee.Api.Data.Entities.Photographer", "RequestedByPhotographer")
+                        .WithMany("DownloadJobs")
+                        .HasForeignKey("RequestedByPhotographerId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("MomentBee.Api.Data.Entities.EventAccessLink", "RequesterAccessLink")
+                        .WithMany("DownloadJobs")
+                        .HasForeignKey("RequesterAccessLinkId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Event");
+
+                    b.Navigation("RequestedByPhotographer");
+
+                    b.Navigation("RequesterAccessLink");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJobPhoto", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.DownloadJob", "DownloadJob")
+                        .WithMany("Photos")
+                        .HasForeignKey("DownloadJobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MomentBee.Api.Data.Entities.Photo", "Photo")
+                        .WithMany("DownloadJobs")
+                        .HasForeignKey("PhotoId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("DownloadJob");
+
+                    b.Navigation("Photo");
                 });
 
             modelBuilder.Entity("MomentBee.Api.Data.Entities.Event", b =>
@@ -199,16 +436,69 @@ namespace MomentBee.Api.Data.Migrations
                     b.Navigation("Photographer");
                 });
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.Photo", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Event", "Event")
+                        .WithMany("Photos")
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MomentBee.Api.Data.Entities.Photographer", "UploadedByPhotographer")
+                        .WithMany()
+                        .HasForeignKey("UploadedByPhotographerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Event");
+
+                    b.Navigation("UploadedByPhotographer");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PlanEntitlement", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Photographer", "Photographer")
+                        .WithMany("PlanEntitlements")
+                        .HasForeignKey("PhotographerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Photographer");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJob", b =>
+                {
+                    b.Navigation("Photos");
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.Event", b =>
                 {
                     b.Navigation("AccessLinks");
+
+                    b.Navigation("DownloadJobs");
+
+                    b.Navigation("Photos");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.EventAccessLink", b =>
+                {
+                    b.Navigation("DownloadJobs");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.Photo", b =>
+                {
+                    b.Navigation("DownloadJobs");
                 });
 
             modelBuilder.Entity("MomentBee.Api.Data.Entities.Photographer", b =>
                 {
+                    b.Navigation("DownloadJobs");
+
                     b.Navigation("Events");
 
                     b.Navigation("ExternalIdentities");
+
+                    b.Navigation("PlanEntitlements");
                 });
 #pragma warning restore 612, 618
         }

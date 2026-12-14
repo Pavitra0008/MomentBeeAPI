@@ -10,4 +10,5 @@ public sealed class EventAccessLink
     public DateTimeOffset? RevokedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public Event Event { get; set; } = null!;
+    public ICollection<DownloadJob> DownloadJobs { get; set; } = [];
 }

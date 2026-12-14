@@ -14,4 +14,6 @@ public sealed class Event
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public Photographer Photographer { get; set; } = null!;
     public ICollection<EventAccessLink> AccessLinks { get; set; } = [];
+    public ICollection<Photo> Photos { get; set; } = [];
+    public ICollection<DownloadJob> DownloadJobs { get; set; } = [];
 }
