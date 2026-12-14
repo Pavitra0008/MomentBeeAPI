@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using MomentBee.Api.Data;
+using MomentBee.Api.Storage;
 using System.Text;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
@@ -18,6 +19,7 @@ builder.Services.AddOpenApi();
 var connectionString = builder.Configuration.GetConnectionString("MomentBee")
     ?? throw new InvalidOperationException("Connection string 'MomentBee' is not configured.");
 builder.Services.AddDbContext<MomentBeeDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.AddSingleton<R2PhotoStorage>();
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
 builder.Services.AddCors(options => options.AddPolicy("MomentBeeFrontend", policy => policy
     .WithOrigins("http://localhost:4200", "https://momentbee.pavitrakadam141.workers.dev")

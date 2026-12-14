@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MomentBee.Api.Data;
 using MomentBee.Api.Data.Entities;
+using MomentBee.Api.Storage;
 
 namespace MomentBee.Api.Controllers;
 
@@ -77,9 +78,9 @@ public sealed class EventShareController(MomentBeeDbContext db, ILogger<EventSha
 [ApiController]
 [AllowAnonymous]
 [Route("api/gallery")]
-public sealed class PublicGalleryController(MomentBeeDbContext db, ILogger<PublicGalleryController> logger) : ControllerBase
+public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorage storage, ILogger<PublicGalleryController> logger) : ControllerBase
 {
-    public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt);
+    public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt, string? ImageUrl);
     public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, IReadOnlyList<PublicPhoto> Photos);
 
     [HttpGet("{token}")]
@@ -114,25 +115,31 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, ILogger<Publi
             return NotFound();
         }
 
-        var gallery = await db.Events.AsNoTracking()
+        var galleryData = await db.Events.AsNoTracking()
             .Where(x => x.Id == accessLink.EventId && x.Status == "active" && x.GuestGalleryEnabled)
-            .Select(x => new PublicGallery(
+            .Select(x => new
+            {
                 x.Id,
                 x.Name,
                 x.Location,
                 x.EventType,
                 x.EventDate,
                 x.Timezone,
-                x.Photos.Where(photo => photo.Status == "ready")
+                Photos = x.Photos.Where(photo => photo.Status == "ready")
                     .OrderByDescending(photo => photo.CreatedAt)
-                    .Select(photo => new PublicPhoto(photo.Id, photo.OriginalFilename, photo.CreatedAt))
-                    .ToArray()))
+                    .Select(photo => new { photo.Id, photo.OriginalFilename, photo.CreatedAt, photo.ObjectKey })
+                    .ToArray()
+            })
             .SingleOrDefaultAsync(cancellationToken);
-        if (gallery is null)
+        if (galleryData is null)
         {
             logger.LogWarning("Guest gallery link resolved to unavailable event {EventId}", accessLink.EventId);
             return NotFound();
         }
+        var gallery = new PublicGallery(galleryData.Id, galleryData.Name, galleryData.Location, galleryData.EventType,
+            galleryData.EventDate, galleryData.Timezone,
+            galleryData.Photos.Select(photo => new PublicPhoto(photo.Id, photo.OriginalFilename, photo.CreatedAt,
+                storage.IsConfigured ? storage.CreateDownloadUrl(photo.ObjectKey) : null)).ToArray());
         logger.LogInformation("Served guest gallery metadata for event {EventId} with {PhotoCount} ready photos", gallery.Id, gallery.Photos.Count);
         return Ok(gallery);
     }
