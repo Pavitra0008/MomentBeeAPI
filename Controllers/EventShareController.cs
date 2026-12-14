@@ -11,7 +11,7 @@ namespace MomentBee.Api.Controllers;
 [ApiController]
 [Route("api/events/{eventId:guid}/share-link")]
 [Authorize]
-public sealed class EventShareController(MomentBeeDbContext db) : ControllerBase
+public sealed class EventShareController(MomentBeeDbContext db, ILogger<EventShareController> logger) : ControllerBase
 {
     public sealed record ShareLinkResponse(string Token, DateTimeOffset? ExpiresAt);
     public sealed record CreateShareLinkRequest(int? ExpiresInDays = 30);
@@ -20,16 +20,26 @@ public sealed class EventShareController(MomentBeeDbContext db) : ControllerBase
     public async Task<ActionResult<ShareLinkResponse>> Create(Guid eventId, CreateShareLinkRequest request, CancellationToken cancellationToken)
     {
         if (request.ExpiresInDays is < 1 or > 365)
+        {
+            logger.LogWarning("Rejected guest share-link request for event {EventId}; expiry days {ExpiresInDays} is invalid", eventId, request.ExpiresInDays);
             return BadRequest(new { error = "Link expiry must be between 1 and 365 days, or omitted for no expiry." });
+        }
         var subject = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
         if (!Guid.TryParse(subject, out var photographerId)) return Unauthorized();
 
         var eventEntity = await db.Events.SingleOrDefaultAsync(
             x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted",
             cancellationToken);
-        if (eventEntity is null) return NotFound();
+        if (eventEntity is null)
+        {
+            logger.LogWarning("Guest share link was requested for missing or unauthorized event {EventId}", eventId);
+            return NotFound();
+        }
         if (eventEntity.Status is "archived" or "deleting")
+        {
+            logger.LogWarning("Guest share link was requested for unavailable event {EventId} with status {EventStatus}", eventId, eventEntity.Status);
             return Conflict(new { error = "Archived events cannot have an active guest link." });
+        }
 
         var now = DateTimeOffset.UtcNow;
         var expiresAt = request.ExpiresInDays.HasValue ? now.AddDays(request.ExpiresInDays.Value) : (DateTimeOffset?)null;
@@ -58,6 +68,7 @@ public sealed class EventShareController(MomentBeeDbContext db) : ControllerBase
         eventEntity.UpdatedAt = now;
         db.EventAccessLinks.Add(accessLink);
         await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Created guest share link for event {EventId}; expires at {ExpiresAt}", eventId, accessLink.ExpiresAt);
 
         return Ok(new ShareLinkResponse(token, accessLink.ExpiresAt));
     }
@@ -66,7 +77,7 @@ public sealed class EventShareController(MomentBeeDbContext db) : ControllerBase
 [ApiController]
 [AllowAnonymous]
 [Route("api/gallery")]
-public sealed class PublicGalleryController(MomentBeeDbContext db) : ControllerBase
+public sealed class PublicGalleryController(MomentBeeDbContext db, ILogger<PublicGalleryController> logger) : ControllerBase
 {
     public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt);
     public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, IReadOnlyList<PublicPhoto> Photos);
@@ -74,14 +85,22 @@ public sealed class PublicGalleryController(MomentBeeDbContext db) : ControllerB
     [HttpGet("{token}")]
     public async Task<ActionResult<PublicGallery>> Get(string token, CancellationToken cancellationToken)
     {
-        if (token.Length is < 32 or > 128) return NotFound();
+        if (token.Length is < 32 or > 128)
+        {
+            logger.LogWarning("Rejected guest gallery request with invalid token length");
+            return NotFound();
+        }
         var tokenHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
         var now = DateTimeOffset.UtcNow;
         var accessLink = await db.EventAccessLinks.AsNoTracking()
             .Where(x => x.TokenHash == tokenHash && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > now))
             .Select(x => new { x.EventId })
             .SingleOrDefaultAsync(cancellationToken);
-        if (accessLink is null) return NotFound();
+        if (accessLink is null)
+        {
+            logger.LogWarning("Guest gallery request used an invalid, expired, or revoked token");
+            return NotFound();
+        }
 
         var gallery = await db.Events.AsNoTracking()
             .Where(x => x.Id == accessLink.EventId && x.Status == "active" && x.GuestGalleryEnabled)
@@ -97,6 +116,12 @@ public sealed class PublicGalleryController(MomentBeeDbContext db) : ControllerB
                     .Select(photo => new PublicPhoto(photo.Id, photo.OriginalFilename, photo.CreatedAt))
                     .ToArray()))
             .SingleOrDefaultAsync(cancellationToken);
-        return gallery is null ? NotFound() : Ok(gallery);
+        if (gallery is null)
+        {
+            logger.LogWarning("Guest gallery link resolved to unavailable event {EventId}", accessLink.EventId);
+            return NotFound();
+        }
+        logger.LogInformation("Served guest gallery metadata for event {EventId} with {PhotoCount} ready photos", gallery.Id, gallery.Photos.Count);
+        return Ok(gallery);
     }
 }

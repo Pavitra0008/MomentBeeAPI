@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using MomentBee.Api.Data;
 using System.Text;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
@@ -19,7 +21,7 @@ builder.Services.AddDbContext<MomentBeeDbContext>(options => options.UseNpgsql(c
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
 builder.Services.AddCors(options => options.AddPolicy("MomentBeeFrontend", policy => policy
     .WithOrigins("http://localhost:4200", "https://momentbee.pavitrakadam141.workers.dev")
-    .AllowAnyHeader().AllowAnyMethod()));
+    .AllowAnyHeader().AllowAnyMethod().WithExposedHeaders("X-Correlation-ID")));
 var jwtIssuer = builder.Configuration["Authentication:Jwt:Issuer"] ?? "MomentBee.Api";
 var jwtAudience = builder.Configuration["Authentication:Jwt:Audience"] ?? "MomentBee.Web";
 var jwtKey = builder.Configuration["Authentication:Jwt:SigningKey"];
@@ -39,6 +41,46 @@ if (!string.IsNullOrWhiteSpace(jwtKey))
 }
 
 var app = builder.Build();
+
+var requestLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RequestTrace");
+app.Use(async (context, next) =>
+{
+    var suppliedId = context.Request.Headers["X-Correlation-ID"].FirstOrDefault();
+    var correlationId = !string.IsNullOrWhiteSpace(suppliedId)
+        && Regex.IsMatch(suppliedId, "^[A-Za-z0-9-]{8,64}$", RegexOptions.CultureInvariant)
+            ? suppliedId
+            : Guid.NewGuid().ToString("N");
+    context.TraceIdentifier = correlationId;
+    context.Response.OnStarting(() =>
+    {
+        context.Response.Headers["X-Correlation-ID"] = correlationId;
+        return Task.CompletedTask;
+    });
+
+    var path = context.Request.Path.Value ?? "/";
+    if (path.StartsWith("/api/gallery/", StringComparison.OrdinalIgnoreCase))
+        path = "/api/gallery/[redacted]";
+
+    using var scope = requestLogger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlationId });
+    var timer = Stopwatch.StartNew();
+    requestLogger.LogInformation("HTTP {Method} {Path} started", context.Request.Method, path);
+    try
+    {
+        await next(context);
+    }
+    catch (Exception exception)
+    {
+        if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        requestLogger.LogError(exception, "Unhandled exception while processing {Method} {Path}", context.Request.Method, path);
+        throw;
+    }
+    finally
+    {
+        timer.Stop();
+        requestLogger.LogInformation("HTTP {Method} {Path} completed with {StatusCode} in {ElapsedMs} ms",
+            context.Request.Method, path, context.Response.StatusCode, timer.ElapsedMilliseconds);
+    }
+});
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
