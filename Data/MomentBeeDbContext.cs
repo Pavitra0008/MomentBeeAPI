@@ -44,7 +44,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
             entity.Property(x => x.Timezone).HasMaxLength(64).IsRequired();
             entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
-            entity.HasIndex(x => x.PhotographerId);
+            entity.HasIndex(x => new { x.PhotographerId, x.CreatedAt, x.Id }).IsDescending(false, true, true);
             entity.HasOne(x => x.Photographer).WithMany(x => x.Events)
                 .HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Restrict);
         });

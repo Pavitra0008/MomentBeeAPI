@@ -1,0 +1,175 @@
+using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using MomentBee.Api.Data;
+using MomentBee.Api.Data.Entities;
+
+namespace MomentBee.Api.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api/events")]
+public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
+{
+    private const int DefaultPageSize = 25;
+    private const int MaxPageSize = 100;
+
+    public sealed record CreateEventRequest(
+        [property: Required, StringLength(200, MinimumLength = 1)] string Name,
+        DateOnly? EventDate,
+        [property: Required, StringLength(64, MinimumLength = 1)] string Timezone,
+        bool GuestGalleryEnabled = false);
+
+    public sealed record UpdateEventRequest(
+        [property: Required, StringLength(200, MinimumLength = 1)] string Name,
+        DateOnly? EventDate,
+        [property: Required, StringLength(64, MinimumLength = 1)] string Timezone,
+        bool GuestGalleryEnabled);
+
+    public sealed record EventResponse(
+        Guid Id, string Name, DateOnly? EventDate, string Timezone, string Status,
+        bool GuestGalleryEnabled, DateTimeOffset? RetentionUntil, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+
+    public sealed record EventPage(IReadOnlyList<EventResponse> Items, string? NextCursor, bool HasMore);
+
+    [HttpGet]
+    public async Task<ActionResult<EventPage>> List(
+        [FromQuery] int pageSize = DefaultPageSize,
+        [FromQuery] string? cursor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        if (pageSize is < 1 or > MaxPageSize)
+            return BadRequest(new { error = $"pageSize must be between 1 and {MaxPageSize}." });
+
+        DateTimeOffset? beforeCreatedAt = null;
+        Guid beforeId = Guid.Empty;
+        if (cursor is not null)
+        {
+            if (!TryDecodeCursor(cursor, out var cursorDate, out beforeId))
+                return BadRequest(new { error = "The event cursor is invalid." });
+            beforeCreatedAt = cursorDate;
+        }
+
+        var query = db.Events.AsNoTracking().Where(x => x.PhotographerId == photographerId && x.Status != "deleted");
+        if (beforeCreatedAt.HasValue)
+        {
+            var date = beforeCreatedAt.Value;
+            var id = beforeId;
+            query = query.Where(x => x.CreatedAt < date || (x.CreatedAt == date && x.Id.CompareTo(id) < 0));
+        }
+
+        var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+            .Take(pageSize + 1).ToListAsync(cancellationToken);
+        var hasMore = rows.Count > pageSize;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+        var items = rows.Select(ToResponse).ToArray();
+        var nextCursor = hasMore && rows.Count > 0 ? EncodeCursor(rows[^1].CreatedAt, rows[^1].Id) : null;
+        return Ok(new EventPage(items, nextCursor, hasMore));
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<EventResponse>> Create(CreateEventRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        var timezone = request.Timezone.Trim();
+        if (string.IsNullOrWhiteSpace(timezone)) return BadRequest(new { error = "Timezone is required." });
+
+        var now = DateTimeOffset.UtcNow;
+        var entity = new Event
+        {
+            PhotographerId = photographerId,
+            Name = request.Name.Trim(),
+            EventDate = request.EventDate,
+            Timezone = timezone,
+            GuestGalleryEnabled = request.GuestGalleryEnabled,
+            Status = "draft",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.Events.Add(entity);
+        await db.SaveChangesAsync(cancellationToken);
+        return CreatedAtAction(nameof(GetById), new { eventId = entity.Id }, ToResponse(entity));
+    }
+
+    [HttpGet("{eventId:guid}")]
+    public async Task<ActionResult<EventResponse>> GetById(Guid eventId, CancellationToken cancellationToken)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        var entity = await db.Events.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
+        return entity is null ? NotFound() : Ok(ToResponse(entity));
+    }
+
+    [HttpPut("{eventId:guid}")]
+    public async Task<ActionResult<EventResponse>> Update(Guid eventId, UpdateEventRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        var entity = await db.Events.SingleOrDefaultAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
+        if (entity is null) return NotFound();
+        if (entity.Status == "archived" || entity.Status == "deleting")
+            return Conflict(new { error = "Archived or deleting events cannot be edited." });
+
+        entity.Name = request.Name.Trim();
+        entity.EventDate = request.EventDate;
+        entity.Timezone = request.Timezone.Trim();
+        entity.GuestGalleryEnabled = request.GuestGalleryEnabled;
+        entity.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+        return Ok(ToResponse(entity));
+    }
+
+    [HttpPost("{eventId:guid}/publish")]
+    public Task<ActionResult<EventResponse>> Publish(Guid eventId, CancellationToken cancellationToken) =>
+        SetStatus(eventId, "active", cancellationToken);
+
+    [HttpPost("{eventId:guid}/archive")]
+    public Task<ActionResult<EventResponse>> Archive(Guid eventId, CancellationToken cancellationToken) =>
+        SetStatus(eventId, "archived", cancellationToken);
+
+    private async Task<ActionResult<EventResponse>> SetStatus(Guid eventId, string status, CancellationToken cancellationToken)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        var entity = await db.Events.SingleOrDefaultAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
+        if (entity is null) return NotFound();
+        if (entity.Status == "deleting") return Conflict(new { error = "This event is being deleted." });
+        entity.Status = status;
+        entity.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+        return Ok(ToResponse(entity));
+    }
+
+    private bool TryGetPhotographerId(out Guid photographerId)
+    {
+        var subject = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        return Guid.TryParse(subject, out photographerId);
+    }
+
+    private static EventResponse ToResponse(Event entity) => new(
+        entity.Id, entity.Name, entity.EventDate, entity.Timezone, entity.Status,
+        entity.GuestGalleryEnabled, entity.RetentionUntil, entity.CreatedAt, entity.UpdatedAt);
+
+    private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>
+        Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{createdAt.UtcTicks}:{id:N}"))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static bool TryDecodeCursor(string cursor, out DateTimeOffset createdAt, out Guid id)
+    {
+        createdAt = default;
+        id = default;
+        try
+        {
+            var base64 = cursor.Replace('-', '+').Replace('_', '/');
+            base64 += new string('=', (4 - base64.Length % 4) % 4);
+            var parts = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(base64)).Split(':');
+            return parts.Length == 2
+                && long.TryParse(parts[0], out var ticks)
+                && (createdAt = new DateTimeOffset(ticks, TimeSpan.Zero)) != default
+                && Guid.TryParseExact(parts[1], "N", out id);
+        }
+        catch (FormatException) { return false; }
+        catch (ArgumentOutOfRangeException) { return false; }
+    }
+}

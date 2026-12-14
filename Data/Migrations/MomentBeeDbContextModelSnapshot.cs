@@ -147,7 +147,8 @@ namespace MomentBee.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("PhotographerId");
+                    b.HasIndex("PhotographerId", "CreatedAt", "Id")
+                        .IsDescending(false, true, true);
 
                     b.ToTable("events", null, t =>
                         {
