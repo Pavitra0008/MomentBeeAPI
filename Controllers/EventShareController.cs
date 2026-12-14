@@ -84,6 +84,13 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, ILogger<Publi
 
     [HttpGet("{token}")]
     public async Task<ActionResult<PublicGallery>> Get(string token, CancellationToken cancellationToken)
+        => await ResolveGallery(null, token, cancellationToken);
+
+    [HttpGet("{eventId:guid}/{token}")]
+    public async Task<ActionResult<PublicGallery>> GetForEvent(Guid eventId, string token, CancellationToken cancellationToken)
+        => await ResolveGallery(eventId, token, cancellationToken);
+
+    private async Task<ActionResult<PublicGallery>> ResolveGallery(Guid? expectedEventId, string token, CancellationToken cancellationToken)
     {
         if (token.Length is < 32 or > 128)
         {
@@ -99,6 +106,11 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, ILogger<Publi
         if (accessLink is null)
         {
             logger.LogWarning("Guest gallery request used an invalid, expired, or revoked token");
+            return NotFound();
+        }
+        if (expectedEventId.HasValue && accessLink.EventId != expectedEventId.Value)
+        {
+            logger.LogWarning("Guest share URL event {RequestedEventId} did not match token event {ResolvedEventId}", expectedEventId, accessLink.EventId);
             return NotFound();
         }
 
