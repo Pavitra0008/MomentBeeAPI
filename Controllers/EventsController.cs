@@ -17,19 +17,19 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
     private const int MaxPageSize = 100;
 
     public sealed record CreateEventRequest(
-        [property: Required, StringLength(200, MinimumLength = 1)] string Name,
-        [property: StringLength(160)] string? Location,
-        [property: StringLength(80)] string? EventType,
+        [param: Required, StringLength(200, MinimumLength = 1)] string Name,
+        [param: StringLength(160)] string? Location,
+        [param: StringLength(80)] string? EventType,
         DateOnly? EventDate,
-        [property: Required, StringLength(64, MinimumLength = 1)] string Timezone,
+        [param: Required, StringLength(64, MinimumLength = 1)] string Timezone,
         bool GuestGalleryEnabled = false);
 
     public sealed record UpdateEventRequest(
-        [property: Required, StringLength(200, MinimumLength = 1)] string Name,
-        [property: StringLength(160)] string? Location,
-        [property: StringLength(80)] string? EventType,
+        [param: Required, StringLength(200, MinimumLength = 1)] string Name,
+        [param: StringLength(160)] string? Location,
+        [param: StringLength(80)] string? EventType,
         DateOnly? EventDate,
-        [property: Required, StringLength(64, MinimumLength = 1)] string Timezone,
+        [param: Required, StringLength(64, MinimumLength = 1)] string Timezone,
         bool GuestGalleryEnabled);
 
     public sealed record EventResponse(
