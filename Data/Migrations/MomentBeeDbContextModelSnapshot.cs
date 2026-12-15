@@ -253,6 +253,13 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("GalleryObjectKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<long?>("GallerySizeBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<int?>("Height")
                         .HasColumnType("integer");
 
@@ -265,6 +272,12 @@ namespace MomentBee.Api.Data.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<int>("ProcessingAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("ProcessingStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<long>("SizeBytes")
                         .HasColumnType("bigint");
 
@@ -273,8 +286,19 @@ namespace MomentBee.Api.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("ThumbnailObjectKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<long?>("ThumbnailSizeBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UploadObjectKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
 
                     b.Property<Guid>("UploadedByPhotographerId")
                         .HasColumnType("uuid");
@@ -291,11 +315,15 @@ namespace MomentBee.Api.Data.Migrations
 
                     b.ToTable("photos", null, t =>
                         {
+                            t.HasCheckConstraint("ck_photos_gallery_size_positive", "\"GallerySizeBytes\" IS NULL OR \"GallerySizeBytes\" > 0");
+
                             t.HasCheckConstraint("ck_photos_height_positive", "\"Height\" IS NULL OR \"Height\" > 0");
 
                             t.HasCheckConstraint("ck_photos_size_positive", "\"SizeBytes\" > 0");
 
-                            t.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('processing','ready','failed','deleting','deleted')");
+                            t.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('uploading','uploaded','processing','ready','failed','deleting','deleted')");
+
+                            t.HasCheckConstraint("ck_photos_thumbnail_size_positive", "\"ThumbnailSizeBytes\" IS NULL OR \"ThumbnailSizeBytes\" > 0");
 
                             t.HasCheckConstraint("ck_photos_width_positive", "\"Width\" IS NULL OR \"Width\" > 0");
                         });

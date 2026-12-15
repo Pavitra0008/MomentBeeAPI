@@ -80,7 +80,7 @@ public sealed class EventShareController(MomentBeeDbContext db, ILogger<EventSha
 [Route("api/gallery")]
 public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorage storage, ILogger<PublicGalleryController> logger) : ControllerBase
 {
-    public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt, string? ImageUrl);
+    public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt, string? ImageUrl, string? ThumbnailUrl);
     public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, IReadOnlyList<PublicPhoto> Photos);
 
     [HttpGet("{token}")]
@@ -127,7 +127,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
                 x.Timezone,
                 Photos = x.Photos.Where(photo => photo.Status == "ready")
                     .OrderByDescending(photo => photo.CreatedAt)
-                    .Select(photo => new { photo.Id, photo.OriginalFilename, photo.CreatedAt, photo.ObjectKey })
+                    .Select(photo => new { photo.Id, photo.OriginalFilename, photo.CreatedAt, photo.ObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey })
                     .ToArray()
             })
             .SingleOrDefaultAsync(cancellationToken);
@@ -139,7 +139,8 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         var gallery = new PublicGallery(galleryData.Id, galleryData.Name, galleryData.Location, galleryData.EventType,
             galleryData.EventDate, galleryData.Timezone,
             galleryData.Photos.Select(photo => new PublicPhoto(photo.Id, photo.OriginalFilename, photo.CreatedAt,
-                storage.IsConfigured ? storage.CreateDownloadUrl(photo.ObjectKey) : null)).ToArray());
+                storage.IsConfigured ? storage.CreateDownloadUrl(photo.GalleryObjectKey ?? photo.ObjectKey) : null,
+                storage.IsConfigured ? storage.CreateDownloadUrl(photo.ThumbnailObjectKey ?? photo.GalleryObjectKey ?? photo.ObjectKey) : null)).ToArray());
         logger.LogInformation("Served guest gallery metadata for event {EventId} with {PhotoCount} ready photos", gallery.Id, gallery.Photos.Count);
         return Ok(gallery);
     }

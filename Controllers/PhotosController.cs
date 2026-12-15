@@ -21,7 +21,8 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
 
     public sealed record UploadRequest(string Filename, string ContentType, long SizeBytes);
     public sealed record UploadResponse(Guid PhotoId, string UploadUrl, string ContentType, DateTimeOffset UploadUrlExpiresAt);
-    public sealed record PhotoResponse(Guid Id, string? Filename, string ContentType, long SizeBytes, DateTimeOffset UploadedAt, string ImageUrl);
+    public sealed record PhotoProcessingStatus(string Status, long? GallerySizeBytes);
+    public sealed record PhotoResponse(Guid Id, string? Filename, string ContentType, long SizeBytes, long? GallerySizeBytes, DateTimeOffset UploadedAt, string ImageUrl, string ThumbnailUrl);
     public sealed record PhotoPage(IReadOnlyList<PhotoResponse> Items, string? NextCursor, bool HasMore);
 
     [HttpGet]
@@ -54,12 +55,13 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         }
         var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
             .Take(pageSize + 1)
-            .Select(x => new { x.Id, x.OriginalFilename, x.ContentType, x.SizeBytes, x.CreatedAt, x.ObjectKey })
+            .Select(x => new { x.Id, x.OriginalFilename, x.ContentType, x.SizeBytes, x.GallerySizeBytes, x.CreatedAt, x.ObjectKey, x.GalleryObjectKey, x.ThumbnailObjectKey })
             .ToListAsync(cancellationToken);
         var hasMore = rows.Count > pageSize;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
-        var items = rows.Select(x => new PhotoResponse(x.Id, x.OriginalFilename, x.ContentType, x.SizeBytes,
-            x.CreatedAt, storage.CreateDownloadUrl(x.ObjectKey))).ToArray();
+        var items = rows.Select(x => new PhotoResponse(x.Id, x.OriginalFilename, x.GalleryObjectKey is null ? x.ContentType : "image/webp", x.SizeBytes, x.GallerySizeBytes,
+            x.CreatedAt, storage.CreateDownloadUrl(x.GalleryObjectKey ?? x.ObjectKey),
+            storage.CreateDownloadUrl(x.ThumbnailObjectKey ?? x.GalleryObjectKey ?? x.ObjectKey))).ToArray();
         var nextCursor = hasMore && rows.Count > 0 ? EncodeCursor(rows[^1].CreatedAt, rows[^1].Id) : null;
         return Ok(new PhotoPage(items, nextCursor, hasMore));
     }
@@ -86,19 +88,22 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         var extension = Path.GetExtension(filename);
         if (extension.Length > 12 || extension.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.')) extension = ".jpg";
         var safeFilename = Path.GetFileName(filename);
+        var photoId = Guid.NewGuid();
         var photo = new Photo
         {
+            Id = photoId,
             EventId = eventId, UploadedByPhotographerId = photographerId,
-            ObjectKey = $"events/{eventId:N}/photos/{Guid.NewGuid():N}{extension.ToLowerInvariant()}",
+            ObjectKey = $"events/{eventId:N}/photos/{photoId:N}/display.webp",
+            UploadObjectKey = $"events/{eventId:N}/uploads/{photoId:N}{extension.ToLowerInvariant()}",
             OriginalFilename = safeFilename[..Math.Min(safeFilename.Length, 512)],
             ContentType = contentType, SizeBytes = request.SizeBytes,
-            Status = "processing", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+            Status = "uploading", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
         };
         db.Photos.Add(photo);
         await db.SaveChangesAsync(cancellationToken);
         try
         {
-            var url = storage.CreateUploadUrl(photo.ObjectKey, photo.ContentType);
+            var url = storage.CreateUploadUrl(photo.UploadObjectKey, photo.ContentType);
             logger.LogInformation("Issued R2 upload URL for photo {PhotoId} in event {EventId}", photo.Id, eventId);
             return Ok(new UploadResponse(photo.Id, url, photo.ContentType, DateTimeOffset.UtcNow.AddMinutes(10)));
         }
@@ -118,11 +123,12 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
         var photo = await db.Photos.SingleOrDefaultAsync(x => x.Id == photoId && x.EventId == eventId && x.UploadedByPhotographerId == photographerId, cancellationToken);
         if (photo is null) return NotFound();
-        if (photo.Status == "ready") return NoContent();
-        if (photo.Status != "processing") return Conflict(new { error = "This photo cannot be completed." });
+        if (photo.Status is "uploaded" or "processing" or "ready") return NoContent();
+        if (photo.Status != "uploading") return Conflict(new { error = "This photo cannot be completed." });
         try
         {
-            var metadata = await storage.GetMetadataAsync(photo.ObjectKey, cancellationToken);
+            var uploadObjectKey = photo.UploadObjectKey ?? photo.ObjectKey;
+            var metadata = await storage.GetMetadataAsync(uploadObjectKey, cancellationToken);
             if (metadata is null) return Conflict(new { error = "The uploaded image was not found in storage." });
             if (metadata.SizeBytes is < 1 or > MaxPhotoBytes || metadata.SizeBytes != photo.SizeBytes
                 || metadata.ContentType is null || !string.Equals(metadata.ContentType, photo.ContentType, StringComparison.OrdinalIgnoreCase))
@@ -132,7 +138,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
                 await db.SaveChangesAsync(cancellationToken);
                 try
                 {
-                    await storage.DeleteObjectAsync(photo.ObjectKey, cancellationToken);
+                    await storage.DeleteObjectAsync(uploadObjectKey, cancellationToken);
                 }
                 catch (Exception cleanupException)
                 {
@@ -142,7 +148,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
                     photoId, metadata.SizeBytes, photo.SizeBytes, metadata.ContentType, photo.ContentType);
                 return BadRequest(new { error = "Uploaded image details did not match the upload request." });
             }
-            photo.Status = "ready";
+            photo.Status = "uploaded";
             photo.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Photo {PhotoId} upload completed for event {EventId}; {SizeBytes} bytes", photo.Id, eventId, photo.SizeBytes);
@@ -153,6 +159,17 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
             logger.LogError(exception, "R2 is unavailable while completing photo {PhotoId}", photoId);
             return StatusCode(503, new { error = "Photo storage is temporarily unavailable." });
         }
+    }
+
+    [HttpGet("{photoId:guid}/status")]
+    public async Task<ActionResult<PhotoProcessingStatus>> GetProcessingStatus(Guid eventId, Guid photoId, CancellationToken cancellationToken)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        var photo = await db.Photos.AsNoTracking()
+            .Where(x => x.Id == photoId && x.EventId == eventId && x.UploadedByPhotographerId == photographerId)
+            .Select(x => new PhotoProcessingStatus(x.Status, x.GallerySizeBytes))
+            .SingleOrDefaultAsync(cancellationToken);
+        return photo is null ? NotFound() : Ok(photo);
     }
 
     private bool TryGetPhotographerId(out Guid id)

@@ -23,6 +23,7 @@ var connectionString = builder.Configuration.GetConnectionString("MomentBee")
 builder.Services.AddDbContext<MomentBeeDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddSingleton<R2PhotoStorage>();
 builder.Services.AddHostedService<DownloadArchiveWorker>();
+builder.Services.AddHostedService<PhotoProcessingWorker>();
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
 builder.Services.AddCors(options => options.AddPolicy("MomentBeeFrontend", policy => policy
     .WithOrigins("http://localhost:4200", "https://momentbee.pavitrakadam141.workers.dev")

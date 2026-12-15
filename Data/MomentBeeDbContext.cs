@@ -68,12 +68,17 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.ToTable("photos", table =>
             {
                 table.HasCheckConstraint("ck_photos_size_positive", "\"SizeBytes\" > 0");
-                table.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('processing','ready','failed','deleting','deleted')");
+                table.HasCheckConstraint("ck_photos_gallery_size_positive", "\"GallerySizeBytes\" IS NULL OR \"GallerySizeBytes\" > 0");
+                table.HasCheckConstraint("ck_photos_thumbnail_size_positive", "\"ThumbnailSizeBytes\" IS NULL OR \"ThumbnailSizeBytes\" > 0");
+                table.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('uploading','uploaded','processing','ready','failed','deleting','deleted')");
                 table.HasCheckConstraint("ck_photos_width_positive", "\"Width\" IS NULL OR \"Width\" > 0");
                 table.HasCheckConstraint("ck_photos_height_positive", "\"Height\" IS NULL OR \"Height\" > 0");
             });
             entity.HasKey(x => x.Id);
             entity.Property(x => x.ObjectKey).HasMaxLength(1024).IsRequired();
+            entity.Property(x => x.UploadObjectKey).HasMaxLength(1024);
+            entity.Property(x => x.GalleryObjectKey).HasMaxLength(1024);
+            entity.Property(x => x.ThumbnailObjectKey).HasMaxLength(1024);
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
             entity.Property(x => x.OriginalFilename).HasMaxLength(512);
             entity.Property(x => x.Status).HasMaxLength(16).IsRequired();

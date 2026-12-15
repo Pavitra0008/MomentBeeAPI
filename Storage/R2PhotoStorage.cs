@@ -55,12 +55,58 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
         await response.ResponseStream.CopyToAsync(destination, cancellationToken);
     }
 
+    public async Task DownloadObjectToFileAsync(string key, string filePath, long maxBytes, CancellationToken cancellationToken)
+    {
+        using var response = await Client.GetObjectAsync(new GetObjectRequest { BucketName = Bucket, Key = key }, cancellationToken);
+        if (response.ContentLength is < 1 || response.ContentLength > maxBytes)
+            throw new InvalidDataException("The stored image exceeds the processing size limit.");
+
+        await using var output = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            131072, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await response.ResponseStream.CopyToAsync(output, cancellationToken);
+        if (output.Length != response.ContentLength)
+            throw new InvalidDataException("The stored image size changed while it was being read.");
+    }
+
+    public async Task CopyObjectAsync(string sourceKey, string destinationKey, string contentType, CancellationToken cancellationToken)
+    {
+        await Client.CopyObjectAsync(new CopyObjectRequest
+        {
+            SourceBucket = Bucket,
+            SourceKey = sourceKey,
+            DestinationBucket = Bucket,
+            DestinationKey = destinationKey,
+            MetadataDirective = S3MetadataDirective.REPLACE,
+            ContentType = contentType
+        }, cancellationToken);
+    }
+
+    public async Task UploadImageAsync(string key, string filePath, CancellationToken cancellationToken)
+    {
+        await using var input = File.OpenRead(filePath);
+        await Client.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = Bucket,
+            Key = key,
+            InputStream = input,
+            ContentType = "image/webp",
+            DisablePayloadSigning = true,
+            DisableDefaultChecksumValidation = true,
+            Headers = { CacheControl = "private, max-age=300" }
+        }, cancellationToken);
+    }
+
     public async Task UploadArchiveAsync(string key, string filePath, CancellationToken cancellationToken)
     {
         await using var input = File.OpenRead(filePath);
         await Client.PutObjectAsync(new PutObjectRequest
         {
-            BucketName = Bucket, Key = key, InputStream = input, ContentType = "application/zip"
+            BucketName = Bucket,
+            Key = key,
+            InputStream = input,
+            ContentType = "application/zip",
+            DisablePayloadSigning = true,
+            DisableDefaultChecksumValidation = true
         }, cancellationToken);
     }
 
