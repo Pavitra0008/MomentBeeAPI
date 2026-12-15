@@ -47,9 +47,11 @@ public sealed class DownloadArchiveWorker(
 
     private async Task BuildArchiveAsync(Guid jobId, CancellationToken cancellationToken)
     {
-        var tempPath = Path.Combine(Path.GetTempPath(), $"momentbee-{jobId:N}.zip");
+        var tempPath = DownloadArchiveFileStore.PathFor(jobId);
+        var archiveReady = false;
         try
         {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
             var job = await db.DownloadJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
@@ -76,15 +78,14 @@ public sealed class DownloadArchiveWorker(
                 }
             }
 
-            var archiveKey = $"download-archives/{jobId:N}.zip";
             var archiveSize = new FileInfo(tempPath).Length;
-            await storage.UploadArchiveAsync(archiveKey, tempPath, cancellationToken);
-            job.ArchiveObjectKey = archiveKey;
+            job.ArchiveObjectKey = null;
             job.ArchiveSizeBytes = archiveSize;
-            job.ExpiresAt = DateTimeOffset.UtcNow.AddHours(24);
+            job.ExpiresAt = DateTimeOffset.UtcNow.AddHours(1);
             job.Status = "ready";
             job.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
+            archiveReady = true;
             logger.LogInformation("Download archive {JobId} is ready with {PhotoCount} photos ({SizeBytes} bytes)", jobId, photos.Count, archiveSize);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -103,30 +104,49 @@ public sealed class DownloadArchiveWorker(
         }
         finally
         {
-            try { if (File.Exists(tempPath)) File.Delete(tempPath); }
+            try { if (!archiveReady && File.Exists(tempPath)) File.Delete(tempPath); }
             catch (Exception exception) { logger.LogWarning(exception, "Could not remove temporary archive for job {JobId}", jobId); }
         }
     }
 
     private async Task ExpireOldArchivesAsync(CancellationToken cancellationToken)
     {
-        if (!storage.IsConfigured) return;
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
         var now = DateTimeOffset.UtcNow;
-        var expired = await db.DownloadJobs.Where(x => x.Status == "ready" && x.ExpiresAt <= now && x.ArchiveObjectKey != null)
+        var expiredLocal = await db.DownloadJobs.Where(x => x.Status == "ready" && x.ExpiresAt <= now)
             .OrderBy(x => x.ExpiresAt).Take(10).ToListAsync(cancellationToken);
-        foreach (var job in expired)
+        foreach (var job in expiredLocal)
         {
             try
             {
-                await storage.DeleteObjectAsync(job.ArchiveObjectKey!, cancellationToken);
+                DownloadArchiveFileStore.Delete(job.Id);
+                if (job.ArchiveObjectKey is not null && storage.IsConfigured)
+                    await storage.DeleteObjectAsync(job.ArchiveObjectKey, cancellationToken);
                 job.ArchiveObjectKey = null;
                 job.Status = "expired";
                 job.UpdatedAt = now;
                 await db.SaveChangesAsync(cancellationToken);
             }
             catch (Exception exception) { logger.LogWarning(exception, "Could not expire archive {JobId}", job.Id); }
+        }
+
+        if (!storage.IsConfigured) return;
+        var legacyR2Archives = await db.DownloadJobs.Where(x => x.ArchiveObjectKey != null)
+            .OrderBy(x => x.CreatedAt).Take(10).ToListAsync(cancellationToken);
+        foreach (var job in legacyR2Archives)
+        {
+            try
+            {
+                await storage.DeleteObjectAsync(job.ArchiveObjectKey!, cancellationToken);
+                job.ArchiveObjectKey = null;
+                if (job.Status == "ready") job.Status = "expired";
+                job.ExpiresAt = now;
+                job.UpdatedAt = now;
+                await db.SaveChangesAsync(cancellationToken);
+                logger.LogInformation("Removed legacy R2 download archive for job {JobId}", job.Id);
+            }
+            catch (Exception exception) { logger.LogWarning(exception, "Could not remove legacy R2 download archive for job {JobId}", job.Id); }
         }
     }
 }

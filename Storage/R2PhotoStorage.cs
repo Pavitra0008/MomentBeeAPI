@@ -96,20 +96,6 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
         }, cancellationToken);
     }
 
-    public async Task UploadArchiveAsync(string key, string filePath, CancellationToken cancellationToken)
-    {
-        await using var input = File.OpenRead(filePath);
-        await Client.PutObjectAsync(new PutObjectRequest
-        {
-            BucketName = Bucket,
-            Key = key,
-            InputStream = input,
-            ContentType = "application/zip",
-            DisablePayloadSigning = true,
-            DisableDefaultChecksumValidation = true
-        }, cancellationToken);
-    }
-
     public Task DeleteObjectAsync(string key, CancellationToken cancellationToken) =>
         Client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, cancellationToken);
 

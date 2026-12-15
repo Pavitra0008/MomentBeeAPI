@@ -168,6 +168,18 @@ public sealed class PhotoProcessingWorker(
             await db.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Processed photo {PhotoId}: {Width}x{Height}, original {OriginalBytes} bytes, gallery {GalleryBytes} bytes, thumbnail {ThumbnailBytes} bytes",
                 photo.Id, displayWidth, displayHeight, photo.SizeBytes, displaySize, thumbnailSize);
+            try
+            {
+                await storage.DeleteObjectAsync(sourceObjectKey, cancellationToken);
+                photo.UploadObjectKey = null;
+                photo.UpdatedAt = DateTimeOffset.UtcNow;
+                await db.SaveChangesAsync(cancellationToken);
+                logger.LogInformation("Deleted temporary source image for photo {PhotoId}", photo.Id);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Could not immediately delete temporary source image for photo {PhotoId}; background cleanup will retry", photo.Id);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception)

@@ -34,7 +34,8 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
 
     public sealed record EventResponse(
         Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, string Status,
-        bool GuestGalleryEnabled, DateTimeOffset? RetentionUntil, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+        bool GuestGalleryEnabled, DateTimeOffset? RetentionUntil, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+        int PhotoCount);
 
     public sealed record EventPage(IReadOnlyList<EventResponse> Items, string? NextCursor, bool HasMore);
 
@@ -69,7 +70,13 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
             .Take(pageSize + 1).ToListAsync(cancellationToken);
         var hasMore = rows.Count > pageSize;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
-        var items = rows.Select(ToResponse).ToArray();
+        var eventIds = rows.Select(x => x.Id).ToArray();
+        var photoCounts = await db.Photos.AsNoTracking()
+            .Where(x => eventIds.Contains(x.EventId) && x.Status == "ready")
+            .GroupBy(x => x.EventId)
+            .Select(group => new { EventId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(x => x.EventId, x => x.Count, cancellationToken);
+        var items = rows.Select(entity => ToResponse(entity, photoCounts.GetValueOrDefault(entity.Id))).ToArray();
         var nextCursor = hasMore && rows.Count > 0 ? EncodeCursor(rows[^1].CreatedAt, rows[^1].Id) : null;
         return Ok(new EventPage(items, nextCursor, hasMore));
     }
@@ -175,9 +182,9 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
         return Guid.TryParse(subject, out photographerId);
     }
 
-    private static EventResponse ToResponse(Event entity) => new(
+    private static EventResponse ToResponse(Event entity, int photoCount = 0) => new(
         entity.Id, entity.Name, entity.Location, entity.EventType, entity.EventDate, entity.Timezone, entity.Status,
-        entity.GuestGalleryEnabled, entity.RetentionUntil, entity.CreatedAt, entity.UpdatedAt);
+        entity.GuestGalleryEnabled, entity.RetentionUntil, entity.CreatedAt, entity.UpdatedAt, photoCount);
 
     private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>
         Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{createdAt.UtcTicks}:{id:N}"))

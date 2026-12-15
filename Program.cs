@@ -21,7 +21,9 @@ builder.Services.AddOpenApi();
 var connectionString = builder.Configuration.GetConnectionString("MomentBee")
     ?? throw new InvalidOperationException("Connection string 'MomentBee' is not configured.");
 builder.Services.AddDbContext<MomentBeeDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.AddDataProtection();
 builder.Services.AddSingleton<R2PhotoStorage>();
+builder.Services.AddSingleton<DownloadFileTickets>();
 builder.Services.AddHostedService<DownloadArchiveWorker>();
 builder.Services.AddHostedService<PhotoProcessingWorker>();
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
