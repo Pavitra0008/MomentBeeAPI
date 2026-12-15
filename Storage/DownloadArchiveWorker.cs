@@ -1,0 +1,130 @@
+using System.IO.Compression;
+using Microsoft.EntityFrameworkCore;
+using MomentBee.Api.Data;
+
+namespace MomentBee.Api.Storage;
+
+public sealed class DownloadArchiveWorker(
+    IServiceScopeFactory scopeFactory,
+    R2PhotoStorage storage,
+    ILogger<DownloadArchiveWorker> logger) : BackgroundService
+{
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await ExpireOldArchivesAsync(stoppingToken);
+                var jobId = await ClaimNextJobAsync(stoppingToken);
+                if (jobId.HasValue) await BuildArchiveAsync(jobId.Value, stoppingToken);
+                else await Task.Delay(PollInterval, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Download archive worker iteration failed");
+                await Task.Delay(PollInterval, stoppingToken);
+            }
+        }
+    }
+
+    private async Task<Guid?> ClaimNextJobAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
+        var jobId = await db.DownloadJobs.AsNoTracking().Where(x => x.Status == "queued")
+            .OrderBy(x => x.CreatedAt).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        if (!jobId.HasValue) return null;
+        var now = DateTimeOffset.UtcNow;
+        var claimed = await db.DownloadJobs.Where(x => x.Id == jobId && x.Status == "queued")
+            .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, "processing")
+                .SetProperty(x => x.UpdatedAt, now), cancellationToken);
+        return claimed == 1 ? jobId : null;
+    }
+
+    private async Task BuildArchiveAsync(Guid jobId, CancellationToken cancellationToken)
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), $"momentbee-{jobId:N}.zip");
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
+            var job = await db.DownloadJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
+            var photos = await db.DownloadJobPhotos.AsNoTracking()
+                .Where(x => x.DownloadJobId == jobId && x.Photo.Status == "ready")
+                .OrderBy(x => x.Photo.CreatedAt)
+                .Select(x => new { x.Photo.ObjectKey, x.Photo.Id, x.Photo.OriginalFilename })
+                .ToListAsync(cancellationToken);
+            if (photos.Count == 0) throw new InvalidOperationException("The download job no longer contains ready photos.");
+
+            await using (var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 131072, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                using var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true);
+                foreach (var photo in photos)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var original = Path.GetFileName(photo.OriginalFilename ?? string.Empty);
+                    if (string.IsNullOrWhiteSpace(original)) original = $"photo-{photo.Id:N}.jpg";
+                    var entry = archive.CreateEntry($"{photo.Id:N}-{original}", CompressionLevel.NoCompression);
+                    await using var entryStream = entry.Open();
+                    await storage.CopyObjectToAsync(photo.ObjectKey, entryStream, cancellationToken);
+                }
+            }
+
+            var archiveKey = $"download-archives/{jobId:N}.zip";
+            var archiveSize = new FileInfo(tempPath).Length;
+            await storage.UploadArchiveAsync(archiveKey, tempPath, cancellationToken);
+            job.ArchiveObjectKey = archiveKey;
+            job.ArchiveSizeBytes = archiveSize;
+            job.ExpiresAt = DateTimeOffset.UtcNow.AddHours(24);
+            job.Status = "ready";
+            job.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(cancellationToken);
+            logger.LogInformation("Download archive {JobId} is ready with {PhotoCount} photos ({SizeBytes} bytes)", jobId, photos.Count, archiveSize);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Failed to build download archive {JobId}", jobId);
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
+            var job = await db.DownloadJobs.SingleOrDefaultAsync(x => x.Id == jobId, CancellationToken.None);
+            if (job is not null)
+            {
+                job.Status = "failed";
+                job.UpdatedAt = DateTimeOffset.UtcNow;
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); }
+            catch (Exception exception) { logger.LogWarning(exception, "Could not remove temporary archive for job {JobId}", jobId); }
+        }
+    }
+
+    private async Task ExpireOldArchivesAsync(CancellationToken cancellationToken)
+    {
+        if (!storage.IsConfigured) return;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
+        var now = DateTimeOffset.UtcNow;
+        var expired = await db.DownloadJobs.Where(x => x.Status == "ready" && x.ExpiresAt <= now && x.ArchiveObjectKey != null)
+            .OrderBy(x => x.ExpiresAt).Take(10).ToListAsync(cancellationToken);
+        foreach (var job in expired)
+        {
+            try
+            {
+                await storage.DeleteObjectAsync(job.ArchiveObjectKey!, cancellationToken);
+                job.ArchiveObjectKey = null;
+                job.Status = "expired";
+                job.UpdatedAt = now;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception exception) { logger.LogWarning(exception, "Could not expire archive {JobId}", job.Id); }
+        }
+    }
+}

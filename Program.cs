@@ -22,6 +22,7 @@ var connectionString = builder.Configuration.GetConnectionString("MomentBee")
     ?? throw new InvalidOperationException("Connection string 'MomentBee' is not configured.");
 builder.Services.AddDbContext<MomentBeeDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddSingleton<R2PhotoStorage>();
+builder.Services.AddHostedService<DownloadArchiveWorker>();
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
 builder.Services.AddCors(options => options.AddPolicy("MomentBeeFrontend", policy => policy
     .WithOrigins("http://localhost:4200", "https://momentbee.pavitrakadam141.workers.dev")
@@ -45,6 +46,9 @@ if (!string.IsNullOrWhiteSpace(jwtKey))
 }
 
 var app = builder.Build();
+var r2Storage = app.Services.GetRequiredService<R2PhotoStorage>();
+app.Logger.LogInformation("R2 settings loaded: {Configured}; missing settings: {MissingSettings}",
+    r2Storage.IsConfigured, string.Join(", ", r2Storage.MissingSettings));
 
 var requestLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RequestTrace");
 app.Use(async (context, next) =>

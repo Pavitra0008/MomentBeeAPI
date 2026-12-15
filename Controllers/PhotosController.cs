@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -14,16 +15,64 @@ namespace MomentBee.Api.Controllers;
 public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage storage, ILogger<PhotosController> logger) : ControllerBase
 {
     private const long MaxPhotoBytes = 25 * 1024 * 1024;
+    private const int DefaultPageSize = 30;
+    private const int MaxPageSize = 100;
     private static readonly HashSet<string> AllowedTypes = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
 
     public sealed record UploadRequest(string Filename, string ContentType, long SizeBytes);
     public sealed record UploadResponse(Guid PhotoId, string UploadUrl, DateTimeOffset UploadUrlExpiresAt);
+    public sealed record PhotoResponse(Guid Id, string? Filename, string ContentType, long SizeBytes, DateTimeOffset UploadedAt, string ImageUrl);
+    public sealed record PhotoPage(IReadOnlyList<PhotoResponse> Items, string? NextCursor, bool HasMore);
+
+    [HttpGet]
+    public async Task<ActionResult<PhotoPage>> GetPhotos(
+        Guid eventId,
+        [FromQuery] int pageSize = DefaultPageSize,
+        [FromQuery] string? cursor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        if (pageSize is < 1 or > MaxPageSize) return BadRequest(new { error = $"pageSize must be between 1 and {MaxPageSize}." });
+        if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is not configured yet." });
+        var ownsEvent = await db.Events.AnyAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
+        if (!ownsEvent) return NotFound();
+
+        DateTimeOffset? beforeCreatedAt = null;
+        Guid beforeId = Guid.Empty;
+        if (cursor is not null)
+        {
+            if (!TryDecodeCursor(cursor, out var createdAt, out beforeId)) return BadRequest(new { error = "The photo cursor is invalid." });
+            beforeCreatedAt = createdAt;
+        }
+
+        var query = db.Photos.AsNoTracking().Where(x => x.EventId == eventId && x.Status == "ready");
+        if (beforeCreatedAt.HasValue)
+        {
+            var createdAt = beforeCreatedAt.Value;
+            var id = beforeId;
+            query = query.Where(x => x.CreatedAt < createdAt || (x.CreatedAt == createdAt && x.Id.CompareTo(id) < 0));
+        }
+        var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+            .Take(pageSize + 1)
+            .Select(x => new { x.Id, x.OriginalFilename, x.ContentType, x.SizeBytes, x.CreatedAt, x.ObjectKey })
+            .ToListAsync(cancellationToken);
+        var hasMore = rows.Count > pageSize;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+        var items = rows.Select(x => new PhotoResponse(x.Id, x.OriginalFilename, x.ContentType, x.SizeBytes,
+            x.CreatedAt, storage.CreateDownloadUrl(x.ObjectKey))).ToArray();
+        var nextCursor = hasMore && rows.Count > 0 ? EncodeCursor(rows[^1].CreatedAt, rows[^1].Id) : null;
+        return Ok(new PhotoPage(items, nextCursor, hasMore));
+    }
 
     [HttpPost("upload-url")]
     public async Task<ActionResult<UploadResponse>> CreateUploadUrl(Guid eventId, UploadRequest request, CancellationToken cancellationToken)
     {
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
-        if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is not configured yet." });
+        if (!storage.IsConfigured)
+        {
+            logger.LogWarning("R2 photo storage is not configured in this API process. Missing settings: {MissingSettings}", string.Join(", ", storage.MissingSettings));
+            return StatusCode(503, new { error = "Photo storage is not configured yet." });
+        }
         if (request.SizeBytes is < 1 or > MaxPhotoBytes || !AllowedTypes.Contains(request.ContentType.ToLowerInvariant()))
             return BadRequest(new { error = "Upload must be a supported image no larger than 25 MB." });
 
@@ -92,5 +141,26 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
     {
         var subject = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
         return Guid.TryParse(subject, out id);
+    }
+
+    private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>
+        Convert.ToBase64String(Encoding.UTF8.GetBytes($"{createdAt.UtcTicks}:{id:N}"))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static bool TryDecodeCursor(string cursor, out DateTimeOffset createdAt, out Guid id)
+    {
+        createdAt = default;
+        id = default;
+        try
+        {
+            var base64 = cursor.Replace('-', '+').Replace('_', '/');
+            base64 += new string('=', (4 - base64.Length % 4) % 4);
+            var parts = Encoding.UTF8.GetString(Convert.FromBase64String(base64)).Split(':');
+            return parts.Length == 2 && long.TryParse(parts[0], out var ticks)
+                && (createdAt = new DateTimeOffset(ticks, TimeSpan.Zero)) != default
+                && Guid.TryParseExact(parts[1], "N", out id);
+        }
+        catch (FormatException) { return false; }
+        catch (ArgumentOutOfRangeException) { return false; }
     }
 }

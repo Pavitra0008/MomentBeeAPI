@@ -10,10 +10,20 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
     private IAmazonS3? client;
     private readonly object sync = new();
 
-    public bool IsConfigured => !string.IsNullOrWhiteSpace(configuration["Storage:R2:AccountId"])
-        && !string.IsNullOrWhiteSpace(configuration["Storage:R2:Bucket"])
-        && !string.IsNullOrWhiteSpace(configuration["Storage:R2:AccessKeyId"])
-        && !string.IsNullOrWhiteSpace(configuration["Storage:R2:SecretAccessKey"]);
+    public IReadOnlyList<string> MissingSettings
+    {
+        get
+        {
+            var required = new[]
+            {
+                "Storage:R2:AccountId", "Storage:R2:Bucket",
+                "Storage:R2:AccessKeyId", "Storage:R2:SecretAccessKey"
+            };
+            return required.Where(key => string.IsNullOrWhiteSpace(configuration[key])).ToArray();
+        }
+    }
+
+    public bool IsConfigured => MissingSettings.Count == 0;
 
     public string Bucket => configuration["Storage:R2:Bucket"] ?? string.Empty;
 
@@ -27,15 +37,35 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
         return Client.GetPreSignedURL(request);
     }
 
-    public string CreateDownloadUrl(string key)
+    public string CreateDownloadUrl(string key, string? filename = null)
     {
         var request = new GetPreSignedUrlRequest
         {
             BucketName = Bucket, Key = key, Verb = HttpVerb.GET,
             Expires = DateTime.UtcNow.AddMinutes(15)
         };
+        if (filename is not null)
+            request.ResponseHeaderOverrides = new ResponseHeaderOverrides { ContentType = "application/zip", ContentDisposition = $"attachment; filename=\"{filename}\"" };
         return Client.GetPreSignedURL(request);
     }
+
+    public async Task CopyObjectToAsync(string key, Stream destination, CancellationToken cancellationToken)
+    {
+        using var response = await Client.GetObjectAsync(new GetObjectRequest { BucketName = Bucket, Key = key }, cancellationToken);
+        await response.ResponseStream.CopyToAsync(destination, cancellationToken);
+    }
+
+    public async Task UploadArchiveAsync(string key, string filePath, CancellationToken cancellationToken)
+    {
+        await using var input = File.OpenRead(filePath);
+        await Client.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = Bucket, Key = key, InputStream = input, ContentType = "application/zip"
+        }, cancellationToken);
+    }
+
+    public Task DeleteObjectAsync(string key, CancellationToken cancellationToken) =>
+        Client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, cancellationToken);
 
     public async Task<ObjectMetadata?> GetMetadataAsync(string key, CancellationToken cancellationToken)
     {
