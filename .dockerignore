@@ -1,0 +1,10 @@
+.git
+.vs
+bin
+obj
+*.user
+appsettings.Local.json
+.env
+Dockerfile*
+compose.yaml
+docker-compose*.yml

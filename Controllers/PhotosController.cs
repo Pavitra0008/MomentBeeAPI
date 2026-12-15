@@ -17,10 +17,10 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
     private const long MaxPhotoBytes = 25 * 1024 * 1024;
     private const int DefaultPageSize = 30;
     private const int MaxPageSize = 100;
-    private static readonly HashSet<string> AllowedTypes = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
+    private static readonly HashSet<string> AllowedTypes = ["image/jpeg", "image/png", "image/webp"];
 
     public sealed record UploadRequest(string Filename, string ContentType, long SizeBytes);
-    public sealed record UploadResponse(Guid PhotoId, string UploadUrl, DateTimeOffset UploadUrlExpiresAt);
+    public sealed record UploadResponse(Guid PhotoId, string UploadUrl, string ContentType, DateTimeOffset UploadUrlExpiresAt);
     public sealed record PhotoResponse(Guid Id, string? Filename, string ContentType, long SizeBytes, DateTimeOffset UploadedAt, string ImageUrl);
     public sealed record PhotoPage(IReadOnlyList<PhotoResponse> Items, string? NextCursor, bool HasMore);
 
@@ -73,21 +73,25 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
             logger.LogWarning("R2 photo storage is not configured in this API process. Missing settings: {MissingSettings}", string.Join(", ", storage.MissingSettings));
             return StatusCode(503, new { error = "Photo storage is not configured yet." });
         }
-        if (request.SizeBytes is < 1 or > MaxPhotoBytes || !AllowedTypes.Contains(request.ContentType.ToLowerInvariant()))
-            return BadRequest(new { error = "Upload must be a supported image no larger than 25 MB." });
+        var contentType = request.ContentType?.Trim().ToLowerInvariant();
+        var filename = request.Filename?.Trim();
+        if (request.SizeBytes is < 1 or > MaxPhotoBytes || contentType is null || !AllowedTypes.Contains(contentType)
+            || string.IsNullOrWhiteSpace(filename) || filename.Length > 512)
+            return BadRequest(new { error = "Upload must be a JPEG, PNG, or WebP image no larger than 25 MB." });
 
         var eventEntity = await db.Events.AsNoTracking().SingleOrDefaultAsync(
             x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted" && x.Status != "archived", cancellationToken);
         if (eventEntity is null) return NotFound();
 
-        var extension = Path.GetExtension(request.Filename);
+        var extension = Path.GetExtension(filename);
         if (extension.Length > 12 || extension.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.')) extension = ".jpg";
+        var safeFilename = Path.GetFileName(filename);
         var photo = new Photo
         {
             EventId = eventId, UploadedByPhotographerId = photographerId,
             ObjectKey = $"events/{eventId:N}/photos/{Guid.NewGuid():N}{extension.ToLowerInvariant()}",
-            OriginalFilename = Path.GetFileName(request.Filename)[..Math.Min(Path.GetFileName(request.Filename).Length, 512)],
-            ContentType = request.ContentType.ToLowerInvariant(), SizeBytes = request.SizeBytes,
+            OriginalFilename = safeFilename[..Math.Min(safeFilename.Length, 512)],
+            ContentType = contentType, SizeBytes = request.SizeBytes,
             Status = "processing", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
         };
         db.Photos.Add(photo);
@@ -96,11 +100,14 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         {
             var url = storage.CreateUploadUrl(photo.ObjectKey, photo.ContentType);
             logger.LogInformation("Issued R2 upload URL for photo {PhotoId} in event {EventId}", photo.Id, eventId);
-            return Ok(new UploadResponse(photo.Id, url, DateTimeOffset.UtcNow.AddMinutes(10)));
+            return Ok(new UploadResponse(photo.Id, url, photo.ContentType, DateTimeOffset.UtcNow.AddMinutes(10)));
         }
-        catch (InvalidOperationException exception)
+        catch (Exception exception) when (exception is InvalidOperationException or Amazon.S3.AmazonS3Exception)
         {
             logger.LogError(exception, "R2 is unavailable while creating upload URL for event {EventId}", eventId);
+            photo.Status = "failed";
+            photo.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(cancellationToken);
             return StatusCode(503, new { error = "Photo storage is temporarily unavailable." });
         }
     }
@@ -117,11 +124,22 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         {
             var metadata = await storage.GetMetadataAsync(photo.ObjectKey, cancellationToken);
             if (metadata is null) return Conflict(new { error = "The uploaded image was not found in storage." });
-            if (metadata.SizeBytes != photo.SizeBytes || metadata.ContentType is not null && !string.Equals(metadata.ContentType, photo.ContentType, StringComparison.OrdinalIgnoreCase))
+            if (metadata.SizeBytes is < 1 or > MaxPhotoBytes || metadata.SizeBytes != photo.SizeBytes
+                || metadata.ContentType is null || !string.Equals(metadata.ContentType, photo.ContentType, StringComparison.OrdinalIgnoreCase))
             {
                 photo.Status = "failed";
                 photo.UpdatedAt = DateTimeOffset.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
+                try
+                {
+                    await storage.DeleteObjectAsync(photo.ObjectKey, cancellationToken);
+                }
+                catch (Exception cleanupException)
+                {
+                    logger.LogWarning(cleanupException, "Could not remove rejected R2 object for photo {PhotoId}", photoId);
+                }
+                logger.LogWarning("Rejected uploaded object for photo {PhotoId}: actual size {ActualSizeBytes}, expected {ExpectedSizeBytes}, actual type {ActualContentType}, expected {ExpectedContentType}",
+                    photoId, metadata.SizeBytes, photo.SizeBytes, metadata.ContentType, photo.ContentType);
                 return BadRequest(new { error = "Uploaded image details did not match the upload request." });
             }
             photo.Status = "ready";
@@ -130,7 +148,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
             logger.LogInformation("Photo {PhotoId} upload completed for event {EventId}; {SizeBytes} bytes", photo.Id, eventId, photo.SizeBytes);
             return NoContent();
         }
-        catch (InvalidOperationException exception)
+        catch (Exception exception) when (exception is InvalidOperationException or Amazon.S3.AmazonS3Exception)
         {
             logger.LogError(exception, "R2 is unavailable while completing photo {PhotoId}", photoId);
             return StatusCode(503, new { error = "Photo storage is temporarily unavailable." });

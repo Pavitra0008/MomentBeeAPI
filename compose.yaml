@@ -1,0 +1,16 @@
+services:
+  momentbee-api:
+    container_name: momentbee-api
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+    ports:
+      - "7001:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
