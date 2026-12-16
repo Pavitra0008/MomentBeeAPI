@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: momentbee-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: ASPNETCORE_URLS
+        value: http://+:8080
+      - key: PORT
+        value: "8080"
+      - key: ConnectionStrings__MomentBee
+        sync: false
+      - key: Authentication__Google__ClientId
+        sync: false
+      - key: Authentication__Jwt__SigningKey
+        sync: false
+      - key: Storage__R2__AccountId
+        sync: false
+      - key: Storage__R2__Bucket
+        sync: false
+      - key: Storage__R2__AccessKeyId
+        sync: false
+      - key: Storage__R2__SecretAccessKey
+        sync: false

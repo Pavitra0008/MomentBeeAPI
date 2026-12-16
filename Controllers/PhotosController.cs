@@ -85,6 +85,23 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
             x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted" && x.Status != "archived", cancellationToken);
         if (eventEntity is null) return NotFound();
 
+        // Serialize reservations per photographer across API instances.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await LockUploadQuota(photographerId, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var entitlement = await PhotoPlanUsage.ActivePlan(db, photographerId, now, cancellationToken);
+        var limit = entitlement is null ? null : PhotoPlanLimits.AnnualPhotoLimit(entitlement.PlanCode);
+        if (entitlement is null || limit is null)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "An active photo plan is required to upload photos." });
+
+        var used = await PhotoPlanUsage.UsedPhotos(db, photographerId, entitlement.StartsAt, now, cancellationToken);
+        if (used >= limit.Value)
+            return StatusCode(StatusCodes.Status409Conflict, new
+            {
+                error = "Your current plan's photo limit has been reached.",
+                planCode = entitlement.PlanCode, limit = limit.Value, used
+            });
+
         var extension = Path.GetExtension(filename);
         if (extension.Length > 12 || extension.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.')) extension = ".jpg";
         var safeFilename = Path.GetFileName(filename);
@@ -97,13 +114,14 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
             UploadObjectKey = $"events/{eventId:N}/uploads/{photoId:N}{extension.ToLowerInvariant()}",
             OriginalFilename = safeFilename[..Math.Min(safeFilename.Length, 512)],
             ContentType = contentType, SizeBytes = request.SizeBytes,
-            Status = "uploading", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+            Status = "uploading", CreatedAt = now, UpdatedAt = now
         };
         db.Photos.Add(photo);
         await db.SaveChangesAsync(cancellationToken);
         try
         {
             var url = storage.CreateUploadUrl(photo.UploadObjectKey, photo.ContentType);
+            await transaction.CommitAsync(cancellationToken);
             logger.LogInformation("Issued R2 upload URL for photo {PhotoId} in event {EventId}", photo.Id, eventId);
             return Ok(new UploadResponse(photo.Id, url, photo.ContentType, DateTimeOffset.UtcNow.AddMinutes(10)));
         }
@@ -121,10 +139,14 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
     public async Task<IActionResult> Complete(Guid eventId, Guid photoId, CancellationToken cancellationToken)
     {
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await LockUploadQuota(photographerId, cancellationToken);
         var photo = await db.Photos.SingleOrDefaultAsync(x => x.Id == photoId && x.EventId == eventId && x.UploadedByPhotographerId == photographerId, cancellationToken);
         if (photo is null) return NotFound();
         if (photo.Status is "uploaded" or "processing" or "ready") return NoContent();
         if (photo.Status != "uploading") return Conflict(new { error = "This photo cannot be completed." });
+        if (photo.CreatedAt < DateTimeOffset.UtcNow - PhotoPlanUsage.ReservationLifetime)
+            return Conflict(new { error = "The upload reservation expired. Please upload the photo again." });
         try
         {
             var uploadObjectKey = photo.UploadObjectKey ?? photo.ObjectKey;
@@ -136,6 +158,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
                 photo.Status = "failed";
                 photo.UpdatedAt = DateTimeOffset.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
                 try
                 {
                     await storage.DeleteObjectAsync(uploadObjectKey, cancellationToken);
@@ -151,6 +174,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
             photo.Status = "uploaded";
             photo.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             logger.LogInformation("Photo {PhotoId} upload completed for event {EventId}; {SizeBytes} bytes", photo.Id, eventId, photo.SizeBytes);
             return NoContent();
         }
@@ -177,6 +201,10 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         var subject = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
         return Guid.TryParse(subject, out id);
     }
+
+    private Task<int> LockUploadQuota(Guid photographerId, CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({photographerId.ToString()}, 0))", cancellationToken);
 
     private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>
         Convert.ToBase64String(Encoding.UTF8.GetBytes($"{createdAt.UtcTicks}:{id:N}"))
