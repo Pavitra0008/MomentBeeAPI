@@ -11,8 +11,10 @@ namespace MomentBee.Api.Controllers;
 [Route("api/account/plan")]
 public sealed class AccountPlanController(MomentBeeDbContext db) : ControllerBase
 {
+    public sealed record ScheduledPlanResponse(string PlanCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt);
     public sealed record PlanResponse(string PlanCode, string Status, DateTimeOffset StartsAt,
-        DateTimeOffset? EndsAt, int? PhotoLimit, long PhotosUsed, long? PhotosRemaining);
+        DateTimeOffset? EndsAt, int? PhotoLimit, long PhotosUsed, long? PhotosRemaining,
+        ScheduledPlanResponse? NextPlan);
 
     [HttpGet]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -31,7 +33,12 @@ public sealed class AccountPlanController(MomentBeeDbContext db) : ControllerBas
             : plan.Status == "active" && plan.StartsAt > now ? "scheduled" : plan.Status;
         var limit = PhotoPlanLimits.AnnualPhotoLimit(plan.PlanCode);
         var used = await PhotoPlanUsage.UsedPhotos(db, photographerId, plan.StartsAt, now, cancellationToken);
+        var nextPlan = await db.PlanEntitlements.AsNoTracking()
+            .Where(x => x.PhotographerId == photographerId && x.Status == "active" && x.StartsAt > now && x.Id != plan.Id)
+            .OrderBy(x => x.StartsAt).ThenBy(x => x.CreatedAt)
+            .Select(x => new ScheduledPlanResponse(x.PlanCode, x.StartsAt, x.ExpiresAt))
+            .FirstOrDefaultAsync(cancellationToken);
         return Ok(new PlanResponse(plan.PlanCode, status, plan.StartsAt, plan.ExpiresAt,
-            limit, used, limit.HasValue ? Math.Max(0L, limit.Value - used) : null));
+            limit, used, limit.HasValue ? Math.Max(0L, limit.Value - used) : null, nextPlan));
     }
 }
