@@ -131,6 +131,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
                 StudioEmail = x.Photographer.StudioContactEmail,
                 StudioWebsite = x.Photographer.StudioWebsite,
                 HasStudioLogo = x.Photographer.StudioLogo != null,
+                StudioUpdatedAt = x.Photographer.UpdatedAt,
                 Photos = x.Photos.Where(photo => photo.Status == "ready")
                     .OrderByDescending(photo => photo.CreatedAt)
                     .Select(photo => new { photo.Id, photo.OriginalFilename, photo.CreatedAt, photo.ObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey })
@@ -148,7 +149,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
                 storage.IsConfigured ? storage.CreateDownloadUrl(photo.GalleryObjectKey ?? photo.ObjectKey) : null,
                 storage.IsConfigured ? storage.CreateDownloadUrl(photo.ThumbnailObjectKey ?? photo.GalleryObjectKey ?? photo.ObjectKey) : null)).ToArray(),
             new StudioBrand(galleryData.StudioName, galleryData.StudioEmail, galleryData.StudioWebsite,
-                galleryData.HasStudioLogo ? $"/api/branding/{galleryData.StudioId}/logo" : null));
+                galleryData.HasStudioLogo ? $"/api/branding/{galleryData.StudioId}/logo?v={galleryData.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null));
         logger.LogInformation("Served guest gallery metadata for event {EventId} with {PhotoCount} ready photos", gallery.Id, gallery.Photos.Count);
         return Ok(gallery);
     }
