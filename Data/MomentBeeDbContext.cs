@@ -11,11 +11,25 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
     public DbSet<EventAccessLink> EventAccessLinks => Set<EventAccessLink>();
     public DbSet<Photo> Photos => Set<Photo>();
     public DbSet<PlanEntitlement> PlanEntitlements => Set<PlanEntitlement>();
+    public DbSet<PaymentOrder> PaymentOrders => Set<PaymentOrder>();
     public DbSet<DownloadJob> DownloadJobs => Set<DownloadJob>();
     public DbSet<DownloadJobPhoto> DownloadJobPhotos => Set<DownloadJobPhoto>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<PaymentOrder>(entity =>
+        {
+            entity.ToTable("payment_orders");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.PlanCode).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.RazorpayOrderId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.RazorpayPaymentId).HasMaxLength(100);
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.HasIndex(x => x.RazorpayOrderId).IsUnique();
+            entity.HasIndex(x => x.RazorpayPaymentId).IsUnique();
+            entity.HasIndex(x => new { x.PhotographerId, x.CreatedAt });
+            entity.HasOne<Photographer>().WithMany().HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Restrict);
+        });
         modelBuilder.Entity<Photographer>(entity =>
         {
             entity.ToTable("photographers");

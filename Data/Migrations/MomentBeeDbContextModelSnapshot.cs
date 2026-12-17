@@ -233,6 +233,56 @@ namespace MomentBee.Api.Data.Migrations
                     b.ToTable("external_identities", (string)null);
                 });
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PaymentOrder", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AmountPaise")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("PaidAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("PhotographerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PlanCode")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("RazorpayOrderId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("RazorpayPaymentId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RazorpayOrderId")
+                        .IsUnique();
+
+                    b.HasIndex("RazorpayPaymentId")
+                        .IsUnique();
+
+                    b.HasIndex("PhotographerId", "CreatedAt");
+
+                    b.ToTable("payment_orders", (string)null);
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.Photo", b =>
                 {
                     b.Property<Guid>("Id")
@@ -471,6 +521,15 @@ namespace MomentBee.Api.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Photographer");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PaymentOrder", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Photographer", null)
+                        .WithMany()
+                        .HasForeignKey("PhotographerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MomentBee.Api.Data.Entities.Photo", b =>

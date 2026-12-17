@@ -27,3 +27,9 @@ services:
         sync: false
       - key: Storage__R2__SecretAccessKey
         sync: false
+      - key: Payments__Razorpay__KeyId
+        sync: false
+      - key: Payments__Razorpay__KeySecret
+        sync: false
+      - key: Payments__Razorpay__WebhookSecret
+        sync: false

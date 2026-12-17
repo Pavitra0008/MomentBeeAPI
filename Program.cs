@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using MomentBee.Api.Data;
 using MomentBee.Api.Storage;
+using MomentBee.Api.Payments;
 using System.Text;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
@@ -24,6 +25,11 @@ builder.Services.AddDbContext<MomentBeeDbContext>(options => options.UseNpgsql(c
 builder.Services.AddDataProtection();
 builder.Services.AddSingleton<R2PhotoStorage>();
 builder.Services.AddSingleton<DownloadFileTickets>();
+builder.Services.AddHttpClient<RazorpayService>(client =>
+{
+    client.BaseAddress = new Uri("https://api.razorpay.com/v1/");
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
 builder.Services.AddHostedService<DownloadArchiveWorker>();
 builder.Services.AddHostedService<PhotoProcessingWorker>();
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
