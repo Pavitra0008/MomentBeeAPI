@@ -1,12 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
 using SkiaSharp;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace MomentBee.Api.Storage;
 
-public sealed class GuestWatermarkService(R2PhotoStorage storage)
+public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
 {
     private readonly SemaphoreSlim rendering = new(4, 4);
+    private readonly MemoryCache knownObjects = new(new MemoryCacheOptions { SizeLimit = 20_000 });
     private static readonly Lazy<SKTypeface> WatermarkTypeface = new(() =>
     {
         using var stream = typeof(GuestWatermarkService).Assembly.GetManifestResourceStream("MomentBee.WatermarkFont.ttf")
@@ -19,11 +21,16 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage)
         // Include the design version so previously cached watermarks are regenerated.
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("v2-script-corners:" + text)))[..24].ToLowerInvariant();
         var key = $"events/{eventId:N}/watermarks/{hash}/{photoId:N}/{variant}.webp";
-        if (await storage.GetMetadataAsync(key, ct) is not null) return key;
+        if (knownObjects.TryGetValue(key, out _)) return key;
         await rendering.WaitAsync(ct);
         try
         {
-            if (await storage.GetMetadataAsync(key, ct) is not null) return key;
+            if (knownObjects.TryGetValue(key, out _)) return key;
+            if (await storage.GetMetadataAsync(key, ct) is not null)
+            {
+                Remember(key);
+                return key;
+            }
             var metadata = await storage.GetMetadataAsync(sourceKey, ct);
             if (metadata is null || metadata.SizeBytes is < 1 or > 25 * 1024 * 1024)
                 throw new InvalidDataException("Watermark source is unavailable or too large.");
@@ -66,12 +73,10 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage)
             float arm = Math.Min(Math.Min(bitmap.Width, bitmap.Height) * .16f, 100);
             void DrawCorner(float x, float y, float direction)
             {
-                using var path = new SKPath();
-                path.MoveTo(x, y + direction * arm);
-                path.LineTo(x, y);
-                path.LineTo(x + direction * arm, y);
-                canvas.DrawPath(path, lineShadow);
-                canvas.DrawPath(path, line);
+                canvas.DrawLine(x + offset, y + direction * arm + offset, x + offset, y + offset, lineShadow);
+                canvas.DrawLine(x + offset, y + offset, x + direction * arm + offset, y + offset, lineShadow);
+                canvas.DrawLine(x, y + direction * arm, x, y, line);
+                canvas.DrawLine(x, y, x + direction * arm, y, line);
             }
             DrawCorner(inset, inset, 1);
             DrawCorner(bitmap.Width - inset, bitmap.Height - inset, -1);
@@ -79,9 +84,21 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage)
             using var encoded = bitmap.Encode(SKEncodedImageFormat.Webp, 88)
                 ?? throw new InvalidDataException("Could not encode watermark.");
             await storage.UploadWebpAsync(key, encoded.ToArray(), ct);
+            Remember(key);
             return key;
         }
         finally { rendering.Release(); }
+    }
+    private void Remember(string key) => knownObjects.Set(key, true, new MemoryCacheEntryOptions
+    {
+        Size = 1,
+        AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(2)
+    });
+
+    public void Dispose()
+    {
+        knownObjects.Dispose();
+        rendering.Dispose();
     }
 }
 

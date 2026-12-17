@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using MomentBee.Api.Data;
 using MomentBee.Api.Data.Entities;
@@ -106,6 +107,7 @@ public sealed class PhotoProcessingWorker(
 
     private async Task ProcessPhotoAsync(PhotoClaim claim, CancellationToken cancellationToken)
     {
+        var timer = Stopwatch.StartNew();
         var photoId = claim.PhotoId;
         var inProgressStatus = claim.IsLegacyReadyPhoto ? "ready" : "processing";
         var tempDirectory = Path.Combine(Path.GetTempPath(), "momentbee-photo-processing");
@@ -166,8 +168,8 @@ public sealed class PhotoProcessingWorker(
             photo.ProcessingStartedAt = null;
             photo.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
-            logger.LogInformation("Processed photo {PhotoId}: {Width}x{Height}, original {OriginalBytes} bytes, gallery {GalleryBytes} bytes, thumbnail {ThumbnailBytes} bytes",
-                photo.Id, displayWidth, displayHeight, photo.SizeBytes, displaySize, thumbnailSize);
+            logger.LogInformation("Processed photo {PhotoId}: {Width}x{Height}, original {OriginalBytes} bytes, gallery {GalleryBytes} bytes, thumbnail {ThumbnailBytes} bytes in {ElapsedMs} ms",
+                photo.Id, displayWidth, displayHeight, photo.SizeBytes, displaySize, thumbnailSize, timer.ElapsedMilliseconds);
             try
             {
                 await storage.DeleteObjectAsync(sourceObjectKey, cancellationToken);
@@ -296,7 +298,7 @@ public sealed class PhotoProcessingWorker(
         }
     }
 
-    private static long EncodeVariant(SKBitmap source, SKEncodedOrigin orientation, string outputPath, int maxEdge, int quality)
+    internal static long EncodeVariant(SKBitmap source, SKEncodedOrigin orientation, string outputPath, int maxEdge, int quality)
     {
         var (orientedWidth, orientedHeight) = GetOrientedSize(source.Width, source.Height, orientation);
         var scale = Math.Min(1d, maxEdge / (double)Math.Max(orientedWidth, orientedHeight));

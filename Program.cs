@@ -34,7 +34,9 @@ builder.Services.AddHostedService<DownloadArchiveWorker>();
 builder.Services.AddSingleton<GuestWatermarkService>();
 builder.Services.AddHostedService<PhotoProcessingWorker>();
 builder.Services.AddHostedService<EventPhotoCleanupWorker>();
-builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
+builder.Services.AddHealthChecks()
+    .AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"])
+    .AddCheck<R2ConfigurationHealthCheck>("r2-configuration", tags: ["ready"]);
 builder.Services.AddCors(options => options.AddPolicy("MomentBeeFrontend", policy => policy
     .WithOrigins("http://localhost:4200", "https://momentbee.pavitrakadam141.workers.dev")
     .AllowAnyHeader().AllowAnyMethod().WithExposedHeaders("X-Correlation-ID")));
@@ -96,6 +98,9 @@ app.Use(async (context, next) =>
     finally
     {
         timer.Stop();
+        if (timer.ElapsedMilliseconds >= 1500 || context.Response.StatusCode >= 500)
+            requestLogger.LogWarning("HTTP {Method} {Path} returned {StatusCode} after {ElapsedMs} ms",
+                context.Request.Method, path, context.Response.StatusCode, timer.ElapsedMilliseconds);
         requestLogger.LogInformation("HTTP {Method} {Path} completed with {StatusCode} in {ElapsedMs} ms",
             context.Request.Method, path, context.Response.StatusCode, timer.ElapsedMilliseconds);
     }
