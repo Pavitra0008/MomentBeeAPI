@@ -54,11 +54,8 @@ public sealed class EventPhotoCleanupWorker(
                 var empty = await storage.DeleteEventObjectsAsync(item.Id, ct);
                 if (empty && DateTimeOffset.UtcNow - item.UpdatedAt >= FinalSweepDelay)
                 {
-                    var count = await db.Photos                    .Where(p => p.EventId == item.Id && p.Status == "deleting" &&
-                        (!p.ObjectKey.StartsWith(prefix) ||
-                         (p.UploadObjectKey != null && !p.UploadObjectKey.StartsWith(prefix)) ||
-                         (p.GalleryObjectKey != null && !p.GalleryObjectKey.StartsWith(prefix)) ||
-                         (p.ThumbnailObjectKey != null && !p.ThumbnailObjectKey.StartsWith(prefix))))
+                    var count = await db.Photos
+                        .Where(p => p.EventId == item.Id && p.Status == "deleting")
                         .ExecuteUpdateAsync(update => update.SetProperty(p => p.Status, "deleted")
                             .SetProperty(p => p.UpdatedAt, DateTimeOffset.UtcNow), ct);
                     logger.LogInformation("Finished R2 cleanup for event {EventId}, {PhotoCount} photo records", item.Id, count);

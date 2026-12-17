@@ -82,82 +82,96 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
 {
     public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt, string? ImageUrl, string? ThumbnailUrl);
     public sealed record StudioBrand(string? Name, string? ContactEmail, string? Website, string? LogoUrl);
-    public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, IReadOnlyList<PublicPhoto> Photos, StudioBrand? Studio, string? CoverUrl);
+    public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate,
+        string Timezone, IReadOnlyList<PublicPhoto> Photos, StudioBrand? Studio, string? CoverUrl,
+        int PhotoCount, string? NextCursor, bool HasMore);
 
     [HttpGet("{token}")]
-    public async Task<ActionResult<PublicGallery>> Get(string token, CancellationToken cancellationToken)
-        => await ResolveGallery(null, token, cancellationToken);
+    public Task<ActionResult<PublicGallery>> Get(string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, CancellationToken ct)
+        => ResolveGallery(null, token, pageSize, cursor, ct);
 
     [HttpGet("{eventId:guid}/{token}")]
-    public async Task<ActionResult<PublicGallery>> GetForEvent(Guid eventId, string token, CancellationToken cancellationToken)
-        => await ResolveGallery(eventId, token, cancellationToken);
+    public Task<ActionResult<PublicGallery>> GetForEvent(Guid eventId, string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, CancellationToken ct)
+        => ResolveGallery(eventId, token, pageSize, cursor, ct);
 
-    private async Task<ActionResult<PublicGallery>> ResolveGallery(Guid? expectedEventId, string token, CancellationToken cancellationToken)
+    private async Task<ActionResult<PublicGallery>> ResolveGallery(Guid? expectedEventId, string token, int? pageSize, string? cursor, CancellationToken ct)
     {
-        if (token.Length is < 32 or > 128)
-        {
-            logger.LogWarning("Rejected guest gallery request with invalid token length");
-            return NotFound();
-        }
-        var tokenHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
-        var now = DateTimeOffset.UtcNow;
-        var accessLink = await db.EventAccessLinks.AsNoTracking()
-            .Where(x => x.TokenHash == tokenHash && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > now))
-            .Select(x => new { x.EventId })
-            .SingleOrDefaultAsync(cancellationToken);
-        if (accessLink is null)
-        {
-            logger.LogWarning("Guest gallery request used an invalid, expired, or revoked token");
-            return NotFound();
-        }
-        if (expectedEventId.HasValue && accessLink.EventId != expectedEventId.Value)
-        {
-            logger.LogWarning("Guest share URL event {RequestedEventId} did not match token event {ResolvedEventId}", expectedEventId, accessLink.EventId);
-            return NotFound();
-        }
+        if (token.Length is < 32 or > 128) return NotFound();
+        if (pageSize is < 1 or > 100) return BadRequest(new { error = "pageSize must be between 1 and 100." });
+        // Requests without pagination retain the original response for older deployed clients.
+        int? limit = pageSize ?? (cursor is null ? null : 50);
+        DateTimeOffset before = default;
+        Guid beforeId = default;
+        if (cursor is not null && !TryDecodeCursor(cursor, out before, out beforeId))
+            return BadRequest(new { error = "The photo cursor is invalid." });
 
-        var galleryData = await db.Events.AsNoTracking()
-            .Where(x => x.Id == accessLink.EventId && x.Status == "active" && x.GuestGalleryEnabled)
-            .Select(x => new
-            {
-                x.Id,
-                x.Name,
-                x.Location,
-                x.EventType,
-                x.EventDate,
-                x.Timezone,
-                x.CoverPhotoId,
-                StudioId = x.PhotographerId,
-                StudioName = x.Photographer.StudioName,
-                StudioEmail = x.Photographer.StudioContactEmail,
-                StudioWebsite = x.Photographer.StudioWebsite,
-                HasStudioLogo = x.Photographer.StudioLogo != null,
-                x.Photographer.WatermarkEnabled,
-                StudioUpdatedAt = x.Photographer.UpdatedAt,
-                Photos = x.Photos.Where(photo => photo.Status == "ready")
-                    .OrderByDescending(photo => photo.CreatedAt)
-                    .Select(photo => new { photo.Id, photo.OriginalFilename, photo.CreatedAt, photo.ObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey })
-                    .ToArray()
-            })
-            .SingleOrDefaultAsync(cancellationToken);
-        if (galleryData is null)
+        var hash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+        var now = DateTimeOffset.UtcNow;
+        var link = await db.EventAccessLinks.AsNoTracking()
+            .Where(x => x.TokenHash == hash && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > now))
+            .Select(x => new { x.EventId }).SingleOrDefaultAsync(ct);
+        if (link is null || (expectedEventId.HasValue && expectedEventId != link.EventId)) return NotFound();
+
+        var gallery = await db.Events.AsNoTracking()
+            .Where(x => x.Id == link.EventId && x.Status == "active" && x.GuestGalleryEnabled)
+            .Select(x => new { x.Id, x.Name, x.Location, x.EventType, x.EventDate, x.Timezone, x.CoverPhotoId,
+                StudioId = x.PhotographerId, StudioName = x.Photographer.StudioName,
+                StudioEmail = x.Photographer.StudioContactEmail, StudioWebsite = x.Photographer.StudioWebsite,
+                HasStudioLogo = x.Photographer.StudioLogo != null, x.Photographer.WatermarkEnabled,
+                StudioUpdatedAt = x.Photographer.UpdatedAt })
+            .SingleOrDefaultAsync(ct);
+        if (gallery is null) return NotFound();
+
+        var allPhotos = db.Photos.AsNoTracking().Where(p => p.EventId == gallery.Id && p.Status == "ready");
+        var count = await allPhotos.CountAsync(ct);
+        var query = allPhotos;
+        if (cursor is not null)
+            query = query.Where(p => p.CreatedAt < before || (p.CreatedAt == before && p.Id.CompareTo(beforeId) < 0));
+        query = query.OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.Id);
+        if (limit.HasValue) query = query.Take(limit.Value + 1);
+        var rows = await query.Select(p => new { p.Id, p.OriginalFilename, p.CreatedAt, p.ObjectKey, p.GalleryObjectKey, p.ThumbnailObjectKey }).ToListAsync(ct);
+        var hasMore = limit.HasValue && rows.Count > limit.Value;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+
+        string? ImageUrl(Guid id, string key, string variant) =>
+            !storage.IsConfigured ? null : gallery.WatermarkEnabled ? GuestWatermarkController.BuildUrl(token, id, variant) : storage.CreateDownloadUrl(key);
+
+        var photos = rows.Select(p => new PublicPhoto(p.Id, p.OriginalFilename, p.CreatedAt,
+            ImageUrl(p.Id, p.GalleryObjectKey ?? p.ObjectKey, "display"),
+            ImageUrl(p.Id, p.ThumbnailObjectKey ?? p.GalleryObjectKey ?? p.ObjectKey, "thumbnail"))).ToArray();
+        string? coverUrl = null;
+        if (gallery.CoverPhotoId.HasValue)
         {
-            logger.LogWarning("Guest gallery link resolved to unavailable event {EventId}", accessLink.EventId);
-            return NotFound();
+            var cover = await allPhotos.Where(p => p.Id == gallery.CoverPhotoId.Value)
+                .Select(p => new { p.Id, p.GalleryObjectKey, p.ObjectKey }).SingleOrDefaultAsync(ct);
+            if (cover is not null) coverUrl = ImageUrl(cover.Id, cover.GalleryObjectKey ?? cover.ObjectKey, "display");
         }
-        var gallery = new PublicGallery(galleryData.Id, galleryData.Name, galleryData.Location, galleryData.EventType,
-            galleryData.EventDate, galleryData.Timezone,
-            galleryData.Photos.Select(photo => new PublicPhoto(photo.Id, photo.OriginalFilename, photo.CreatedAt,
-                galleryData.WatermarkEnabled ? GuestWatermarkController.BuildUrl(token, photo.Id, "display") :
-                    storage.IsConfigured ? storage.CreateDownloadUrl(photo.GalleryObjectKey ?? photo.ObjectKey) : null,
-                galleryData.WatermarkEnabled ? GuestWatermarkController.BuildUrl(token, photo.Id, "thumbnail") :
-                    storage.IsConfigured ? storage.CreateDownloadUrl(photo.ThumbnailObjectKey ?? photo.GalleryObjectKey ?? photo.ObjectKey) : null)).ToArray(),
-            new StudioBrand(galleryData.StudioName, galleryData.StudioEmail, galleryData.StudioWebsite,
-                galleryData.HasStudioLogo ? $"/api/branding/{galleryData.StudioId}/logo?v={galleryData.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null),
-            storage.IsConfigured && galleryData.Photos.FirstOrDefault(p => p.Id == galleryData.CoverPhotoId) is { } cover
-                ? galleryData.WatermarkEnabled ? GuestWatermarkController.BuildUrl(token, cover.Id, "display")
-                    : storage.CreateDownloadUrl(cover.GalleryObjectKey ?? cover.ObjectKey) : null);
-        logger.LogInformation("Served guest gallery metadata for event {EventId} with {PhotoCount} ready photos", gallery.Id, gallery.Photos.Count);
-        return Ok(gallery);
+        var next = hasMore && rows.Count > 0 ? EncodeCursor(rows[^1].CreatedAt, rows[^1].Id) : null;
+        logger.LogInformation("Served guest gallery {EventId} with {PageCount} of {PhotoCount} photos", gallery.Id, photos.Length, count);
+        return Ok(new PublicGallery(gallery.Id, gallery.Name, gallery.Location, gallery.EventType, gallery.EventDate,
+            gallery.Timezone, photos, new StudioBrand(gallery.StudioName, gallery.StudioEmail, gallery.StudioWebsite,
+                gallery.HasStudioLogo ? $"/api/branding/{gallery.StudioId}/logo?v={gallery.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null),
+            coverUrl, count, next, hasMore));
+    }
+
+    private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>
+        Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{createdAt.UtcTicks}:{id:N}"))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static bool TryDecodeCursor(string cursor, out DateTimeOffset createdAt, out Guid id)
+    {
+        createdAt = default;
+        id = default;
+        try
+        {
+            var value = cursor.Replace('-', '+').Replace('_', '/');
+            value += new string('=', (4 - value.Length % 4) % 4);
+            var parts = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(value)).Split(':');
+            return parts.Length == 2 && long.TryParse(parts[0], out var ticks)
+                && (createdAt = new DateTimeOffset(ticks, TimeSpan.Zero)) != default
+                && Guid.TryParseExact(parts[1], "N", out id);
+        }
+        catch (FormatException) { return false; }
+        catch (ArgumentOutOfRangeException) { return false; }
     }
 }
