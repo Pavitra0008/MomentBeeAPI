@@ -5,6 +5,10 @@ public sealed class Photographer
     public Guid Id { get; set; } = Guid.NewGuid();
     public required string DisplayName { get; set; }
     public string? Email { get; set; }
+    public string? StudioName { get; set; }
+    public string? StudioContactEmail { get; set; }
+    public string? StudioWebsite { get; set; }
+    public byte[]? StudioLogo { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<ExternalIdentity> ExternalIdentities { get; set; } = [];
