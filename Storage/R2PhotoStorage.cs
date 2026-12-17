@@ -115,6 +115,24 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
     public Task DeleteObjectAsync(string key, CancellationToken cancellationToken) =>
         Client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, cancellationToken);
 
+    public async Task DeletePhotoObjectsAsync(Guid eventId, Guid photoId, IEnumerable<string?> knownKeys, CancellationToken ct)
+    {
+        var keys = new HashSet<string>(knownKeys.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!), StringComparer.Ordinal);
+        var prefix = $"events/{eventId:N}/watermarks/";
+        string? continuation = null;
+        do
+        {
+            var page = await Client.ListObjectsV2Async(new ListObjectsV2Request
+            {
+                BucketName = Bucket, Prefix = prefix, ContinuationToken = continuation
+            }, ct);
+            foreach (var item in page.S3Objects ?? [])
+                if (item.Key.Contains($"/{photoId:N}/", StringComparison.Ordinal)) keys.Add(item.Key);
+            continuation = page.IsTruncated == true ? page.NextContinuationToken : null;
+        } while (!string.IsNullOrEmpty(continuation));
+        foreach (var key in keys) await DeleteObjectAsync(key, ct);
+    }
+
     public async Task<bool> DeleteEventObjectsAsync(Guid eventId, CancellationToken cancellationToken)
     {
         var prefix = $"events/{eventId:N}/";

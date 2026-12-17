@@ -29,6 +29,25 @@ public sealed class EventPhotoCleanupWorker(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
+        // Individual deletions remain hidden while storage cleanup is retried.
+        var photos = await db.Photos.Where(p => p.Status == "deleting" && p.Event.Status != "deleted")
+            .OrderBy(p => p.UpdatedAt).Take(20).ToListAsync(ct);
+        foreach (var photo in photos)
+        {
+            try
+            {
+                await storage.DeletePhotoObjectsAsync(photo.EventId, photo.Id,
+                    [photo.ObjectKey, photo.UploadObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey], ct);
+                if (DateTimeOffset.UtcNow - photo.UpdatedAt >= FinalSweepDelay)
+                {
+                    photo.Status = "deleted";
+                    photo.UpdatedAt = DateTimeOffset.UtcNow;
+                    await db.SaveChangesAsync(ct);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception exception) { logger.LogWarning(exception, "Photo cleanup failed for {PhotoId}", photo.Id); }
+        }
         var events = await db.Events.AsNoTracking()
             .Where(e => e.Status == "deleted" && e.Photos.Any(p => p.Status == "deleting"))
             .Select(e => new { e.Id, e.UpdatedAt }).ToListAsync(ct);

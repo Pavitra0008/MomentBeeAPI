@@ -66,6 +66,28 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         return Ok(new PhotoPage(items, nextCursor, hasMore));
     }
 
+    [HttpDelete("{photoId:guid}")]
+    public async Task<IActionResult> Delete(Guid eventId, Guid photoId, CancellationToken cancellationToken)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await LockUploadQuota(photographerId, cancellationToken);
+        var photo = await db.Photos.SingleOrDefaultAsync(p => p.Id == photoId && p.EventId == eventId
+            && p.Event.PhotographerId == photographerId && p.Event.Status != "deleted", cancellationToken);
+        if (photo is null) return NotFound();
+        if (photo.Status is "deleting" or "deleted") return NoContent();
+        if (photo.Status != "ready") return Conflict(new { error = "Only completed photos can be deleted." });
+        var now = DateTimeOffset.UtcNow;
+        photo.Status = "deleting";
+        photo.UpdatedAt = now;
+        await db.Events.Where(e => e.Id == eventId && e.CoverPhotoId == photoId)
+            .ExecuteUpdateAsync(update => update.SetProperty(e => e.CoverPhotoId, (Guid?)null)
+                .SetProperty(e => e.UpdatedAt, now), cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return NoContent();
+    }
+
     [HttpPost("upload-url")]
     public async Task<ActionResult<UploadResponse>> CreateUploadUrl(Guid eventId, UploadRequest request, CancellationToken cancellationToken)
     {
