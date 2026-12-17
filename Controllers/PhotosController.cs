@@ -81,13 +81,12 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
             || string.IsNullOrWhiteSpace(filename) || filename.Length > 512)
             return BadRequest(new { error = "Upload must be a JPEG, PNG, or WebP image no larger than 25 MB." });
 
-        var eventEntity = await db.Events.AsNoTracking().SingleOrDefaultAsync(
-            x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted" && x.Status != "archived", cancellationToken);
-        if (eventEntity is null) return NotFound();
-
-        // Serialize reservations per photographer across API instances.
+        // Serialize reservations and event deletion for this photographer.
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await LockUploadQuota(photographerId, cancellationToken);
+        var eventExists = await db.Events.AsNoTracking().AnyAsync(
+            x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted" && x.Status != "archived", cancellationToken);
+        if (!eventExists) return NotFound();
         var now = DateTimeOffset.UtcNow;
         var entitlement = await PhotoPlanUsage.ActivePlan(db, photographerId, now, cancellationToken);
         var limit = entitlement is null ? null : PhotoPlanLimits.AnnualPhotoLimit(entitlement.PlanCode);

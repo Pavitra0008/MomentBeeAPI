@@ -64,7 +64,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.Location).HasMaxLength(160);
             entity.Property(x => x.EventType).HasMaxLength(80);
             entity.Property(x => x.Timezone).HasMaxLength(64).IsRequired();
-            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired().IsConcurrencyToken();
             entity.HasIndex(x => new { x.PhotographerId, x.CreatedAt, x.Id }).IsDescending(false, true, true);
             entity.HasOne(x => x.Photographer).WithMany(x => x.Events)
                 .HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Restrict);
@@ -100,7 +100,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.ThumbnailObjectKey).HasMaxLength(1024);
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
             entity.Property(x => x.OriginalFilename).HasMaxLength(512);
-            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired().IsConcurrencyToken();
             entity.HasIndex(x => new { x.EventId, x.Status, x.CreatedAt, x.Id }).IsDescending(false, false, true, true);
             entity.HasIndex(x => new { x.UploadedByPhotographerId, x.CreatedAt });
             entity.HasOne(x => x.Event).WithMany(x => x.Photos).HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
@@ -112,7 +112,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.ToTable("plan_entitlements", table => table.HasCheckConstraint("ck_plan_entitlements_status", "\"Status\" IN ('active','past_due','cancelled','expired')"));
             entity.HasKey(x => x.Id);
             entity.Property(x => x.PlanCode).HasMaxLength(64).IsRequired();
-            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired().IsConcurrencyToken();
             entity.HasIndex(x => new { x.PhotographerId, x.Status, x.ExpiresAt });
             entity.HasOne(x => x.Photographer).WithMany(x => x.PlanEntitlements).HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Restrict);
         });

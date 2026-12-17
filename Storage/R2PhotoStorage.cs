@@ -99,6 +99,23 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
     public Task DeleteObjectAsync(string key, CancellationToken cancellationToken) =>
         Client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, cancellationToken);
 
+    public async Task<bool> DeleteEventObjectsAsync(Guid eventId, CancellationToken cancellationToken)
+    {
+        var prefix = $"events/{eventId:N}/";
+        // Re-list from the beginning after each deletion so continuation tokens cannot skip keys.
+        for (var page = 0; page < 10; page++)
+        {
+            var result = await Client.ListObjectsV2Async(new ListObjectsV2Request
+            {
+                BucketName = Bucket, Prefix = prefix, MaxKeys = 1000
+            }, cancellationToken);
+            var keys = result.S3Objects?.Select(x => x.Key).Where(x => x is not null).ToArray() ?? [];
+            if (keys.Length == 0) return true;
+            await Parallel.ForEachAsync(keys, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken },
+                async (key, ct) => await DeleteObjectAsync(key!, ct));
+        }
+        return false;
+    }
     public async Task<ObjectMetadata?> GetMetadataAsync(string key, CancellationToken cancellationToken)
     {
         try

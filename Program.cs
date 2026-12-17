@@ -32,6 +32,7 @@ builder.Services.AddHttpClient<RazorpayService>(client =>
 });
 builder.Services.AddHostedService<DownloadArchiveWorker>();
 builder.Services.AddHostedService<PhotoProcessingWorker>();
+builder.Services.AddHostedService<EventPhotoCleanupWorker>();
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
 builder.Services.AddCors(options => options.AddPolicy("MomentBeeFrontend", policy => policy
     .WithOrigins("http://localhost:4200", "https://momentbee.pavitrakadam141.workers.dev")

@@ -144,23 +144,32 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
     public Task<ActionResult<EventResponse>> Archive(Guid eventId, CancellationToken cancellationToken) =>
         SetStatus(eventId, "archived", cancellationToken);
 
+    public sealed record DeleteEventRequest(string Confirmation);
+
     [HttpDelete("{eventId:guid}")]
-    public async Task<IActionResult> Delete(Guid eventId, CancellationToken cancellationToken)
+    public async Task<IActionResult> Delete(Guid eventId, [FromBody] DeleteEventRequest request, CancellationToken cancellationToken)
     {
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        if (request.Confirmation != "delete") return BadRequest(new { error = "Type delete to confirm." });
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({photographerId.ToString()}, 0))", cancellationToken);
         var entity = await db.Events.SingleOrDefaultAsync(
-            x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted",
-            cancellationToken);
+            x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
         if (entity is null) return NotFound();
 
         var now = DateTimeOffset.UtcNow;
         entity.Status = "deleted";
         entity.GuestGalleryEnabled = false;
         entity.UpdatedAt = now;
-        var links = await db.EventAccessLinks.Where(x => x.EventId == eventId && x.RevokedAt == null)
-            .ToListAsync(cancellationToken);
-        foreach (var link in links) link.RevokedAt = now;
+        await db.EventAccessLinks.Where(x => x.EventId == eventId && x.RevokedAt == null)
+            .ExecuteUpdateAsync(update => update.SetProperty(x => x.RevokedAt, now), cancellationToken);
+        await db.Photos.Where(x => x.EventId == eventId && x.Status != "deleted")
+            .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, "deleting")
+                .SetProperty(x => x.UpdatedAt, now), cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
