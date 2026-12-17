@@ -11,6 +11,31 @@ namespace MomentBee.Api.Controllers;
 
 public sealed record DownloadJobResponse(Guid JobId, string Status, int PhotoCount, string? DownloadUrl, DateTimeOffset? ExpiresAt);
 public sealed record CreateSelectedDownloadRequest(IReadOnlyList<Guid> PhotoIds);
+public sealed record PhotoFileDownload(Guid Id, string Filename, string Url);
+
+internal static class PhotoFileDownloads
+{
+    internal static async Task<PhotoFileDownload[]> GetAsync(
+        MomentBeeDbContext db, R2PhotoStorage storage, Guid eventId, IReadOnlyList<Guid> ids, CancellationToken ct)
+    {
+        var photos = await db.Photos.AsNoTracking()
+            .Where(p => p.EventId == eventId && p.Status == "ready" && ids.Contains(p.Id))
+            .Select(p => new { p.Id, p.OriginalFilename, p.ObjectKey, p.GalleryObjectKey, p.ContentType })
+            .ToListAsync(ct);
+        if (photos.Count != ids.Count) return [];
+
+        return photos.Select(p =>
+        {
+            var name = Path.GetFileName((p.OriginalFilename ?? $"photo-{p.Id:N}").Replace('\\', '/'));
+            name = new string(name.Where(c => !char.IsControl(c) && c != '"' && c != ';').ToArray());
+            if (string.IsNullOrWhiteSpace(name)) name = $"photo-{p.Id:N}";
+            if (p.GalleryObjectKey is not null) name = Path.ChangeExtension(name, ".webp");
+            var key = p.GalleryObjectKey ?? p.ObjectKey;
+            var type = p.GalleryObjectKey is not null ? "image/webp" : p.ContentType;
+            return new PhotoFileDownload(p.Id, name, storage.CreateDownloadUrl(key, name, type));
+        }).ToArray();
+    }
+}
 
 [ApiController]
 [Authorize]
@@ -48,35 +73,17 @@ public sealed class PhotographerDownloadsController(
         return AcceptedAtAction(nameof(Get), new { eventId, jobId = job.Id }, new DownloadJobResponse(job.Id, job.Status, job.PhotoCount, null, null));
     }
 
-    [HttpPost("selected")]
-    public async Task<ActionResult<DownloadJobResponse>> CreateSelected(Guid eventId, CreateSelectedDownloadRequest request, CancellationToken cancellationToken)
+    [HttpPost("files")]
+    public async Task<ActionResult<PhotoFileDownload[]>> Files(Guid eventId, CreateSelectedDownloadRequest request, CancellationToken ct)
     {
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
         if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is not configured yet." });
-        var eventExists = await db.Events.AnyAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
-        if (!eventExists) return NotFound();
-        var selectedIds = request.PhotoIds.Distinct().ToArray();
-        if (selectedIds.Length is < 1 or > MaxSelectedPhotos)
-            return BadRequest(new { error = $"Select between 1 and {MaxSelectedPhotos} photos to download." });
-
-        var photoIds = await db.Photos.Where(x => x.EventId == eventId && x.Status == "ready" && selectedIds.Contains(x.Id))
-            .Select(x => x.Id).ToListAsync(cancellationToken);
-        if (photoIds.Count != selectedIds.Length) return BadRequest(new { error = "One or more selected photos are unavailable." });
-
-        var now = DateTimeOffset.UtcNow;
-        var job = new DownloadJob
-        {
-            EventId = eventId, RequestedByPhotographerId = photographerId,
-            Scope = "selected", Status = "queued", PhotoCount = photoIds.Count,
-            CreatedAt = now, UpdatedAt = now,
-            Photos = photoIds.Select(photoId => new DownloadJobPhoto { PhotoId = photoId, CreatedAt = now }).ToList()
-        };
-        db.DownloadJobs.Add(job);
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Photographer {PhotographerId} queued a selected-photo archive for event {EventId} with {PhotoCount} photos", photographerId, eventId, photoIds.Count);
-        return AcceptedAtAction(nameof(Get), new { eventId, jobId = job.Id }, new DownloadJobResponse(job.Id, job.Status, job.PhotoCount, null, null));
+        if (!await db.Events.AnyAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", ct)) return NotFound();
+        var ids = request.PhotoIds.Distinct().ToArray();
+        if (ids.Length is < 1 or > MaxSelectedPhotos) return BadRequest(new { error = $"Select between 1 and {MaxSelectedPhotos} photos." });
+        var files = await PhotoFileDownloads.GetAsync(db, storage, eventId, ids, ct);
+        return files.Length == ids.Length ? Ok(files) : BadRequest(new { error = "One or more selected photos are unavailable." });
     }
-
     [HttpGet("{jobId:guid}")]
     public async Task<ActionResult<DownloadJobResponse>> Get(Guid eventId, Guid jobId, CancellationToken cancellationToken)
     {
@@ -127,40 +134,22 @@ public sealed class PhotographerDownloadsController(
 [Route("api/gallery/{token}/downloads")]
 public sealed class GuestPhotoDownloadsController(
     MomentBeeDbContext db,
-    R2PhotoStorage storage,
-    ILogger<GuestPhotoDownloadsController> logger) : ControllerBase
+    R2PhotoStorage storage) : ControllerBase
 {
     private const int MaxGuestPhotos = 300;
     public sealed record CreateGuestDownloadRequest(IReadOnlyList<Guid> PhotoIds);
 
-    [HttpPost]
-    public async Task<ActionResult<DownloadJobResponse>> Create(string token, CreateGuestDownloadRequest request, CancellationToken cancellationToken)
+    [HttpPost("files")]
+    public async Task<ActionResult<PhotoFileDownload[]>> Files(string token, CreateGuestDownloadRequest request, CancellationToken ct)
     {
-        var link = await ResolveLinkAsync(token, cancellationToken);
+        var link = await ResolveLinkAsync(token, ct);
         if (link is null) return NotFound();
         if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is not configured yet." });
-        var selectedIds = request.PhotoIds.Distinct().ToArray();
-        if (selectedIds.Length is < 1 or > MaxGuestPhotos)
-            return BadRequest(new { error = $"Select between 1 and {MaxGuestPhotos} photos to download." });
-
-        var photos = await db.Photos.Where(x => x.EventId == link.EventId && x.Status == "ready" && selectedIds.Contains(x.Id))
-            .Select(x => x.Id).ToListAsync(cancellationToken);
-        if (photos.Count != selectedIds.Length) return BadRequest(new { error = "One or more selected photos are unavailable." });
-
-        var now = DateTimeOffset.UtcNow;
-        var job = new DownloadJob
-        {
-            EventId = link.EventId, RequesterAccessLinkId = link.Id,
-            Scope = "selected", Status = "queued", PhotoCount = photos.Count,
-            CreatedAt = now, UpdatedAt = now,
-            Photos = photos.Select(photoId => new DownloadJobPhoto { PhotoId = photoId, CreatedAt = now }).ToList()
-        };
-        db.DownloadJobs.Add(job);
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Guest download queued for event {EventId}, share {AccessLinkId}, {PhotoCount} photos", link.EventId, link.Id, photos.Count);
-        return AcceptedAtAction(nameof(Get), new { token, jobId = job.Id }, new DownloadJobResponse(job.Id, job.Status, job.PhotoCount, null, null));
+        var ids = request.PhotoIds.Distinct().ToArray();
+        if (ids.Length is < 1 or > MaxGuestPhotos) return BadRequest(new { error = $"Select between 1 and {MaxGuestPhotos} photos." });
+        var files = await PhotoFileDownloads.GetAsync(db, storage, link.EventId, ids, ct);
+        return files.Length == ids.Length ? Ok(files) : BadRequest(new { error = "One or more selected photos are unavailable." });
     }
-
     [HttpGet("{jobId:guid}")]
     public async Task<ActionResult<DownloadJobResponse>> Get(string token, Guid jobId, CancellationToken cancellationToken)
     {

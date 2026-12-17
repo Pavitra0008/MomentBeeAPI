@@ -37,7 +37,7 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
         return Client.GetPreSignedURL(request);
     }
 
-    public string CreateDownloadUrl(string key, string? filename = null)
+    public string CreateDownloadUrl(string key, string? filename = null, string? contentType = null)
     {
         var request = new GetPreSignedUrlRequest
         {
@@ -45,7 +45,13 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
             Expires = DateTime.UtcNow.AddMinutes(15)
         };
         if (filename is not null)
-            request.ResponseHeaderOverrides = new ResponseHeaderOverrides { ContentType = "application/zip", ContentDisposition = $"attachment; filename=\"{filename}\"" };
+        {
+            var disposition = new System.Net.Http.Headers.ContentDispositionHeaderValue("attachment") { FileNameStar = filename };
+            request.ResponseHeaderOverrides = new ResponseHeaderOverrides
+            {
+                ContentType = contentType ?? "application/octet-stream", ContentDisposition = disposition.ToString()
+            };
+        }
         return Client.GetPreSignedURL(request);
     }
 
