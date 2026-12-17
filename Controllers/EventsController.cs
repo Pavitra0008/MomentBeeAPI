@@ -5,13 +5,14 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MomentBee.Api.Data;
 using MomentBee.Api.Data.Entities;
+using MomentBee.Api.Storage;
 
 namespace MomentBee.Api.Controllers;
 
 [ApiController]
 [Authorize]
 [Route("api/events")]
-public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
+public sealed class EventsController(MomentBeeDbContext db, R2PhotoStorage storage) : ControllerBase
 {
     private const int DefaultPageSize = 25;
     private const int MaxPageSize = 100;
@@ -35,7 +36,7 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
     public sealed record EventResponse(
         Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, string Status,
         bool GuestGalleryEnabled, DateTimeOffset? RetentionUntil, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-        int PhotoCount);
+        int PhotoCount, Guid? CoverPhotoId, string? CoverUrl);
 
     public sealed record EventPage(IReadOnlyList<EventResponse> Items, string? NextCursor, bool HasMore);
 
@@ -76,7 +77,12 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
             .GroupBy(x => x.EventId)
             .Select(group => new { EventId = group.Key, Count = group.Count() })
             .ToDictionaryAsync(x => x.EventId, x => x.Count, cancellationToken);
-        var items = rows.Select(entity => ToResponse(entity, photoCounts.GetValueOrDefault(entity.Id))).ToArray();
+        var covers = await db.Photos.AsNoTracking()
+            .Where(p => eventIds.Contains(p.EventId) && p.Status == "ready" && p.Event.CoverPhotoId == p.Id)
+            .Select(p => new { p.EventId, Key = p.GalleryObjectKey ?? p.ObjectKey })
+            .ToDictionaryAsync(p => p.EventId, p => p.Key, cancellationToken);
+        var items = rows.Select(entity => ToResponse(entity, photoCounts.GetValueOrDefault(entity.Id),
+            storage.IsConfigured && covers.TryGetValue(entity.Id, out var key) ? storage.CreateDownloadUrl(key) : null)).ToArray();
         var nextCursor = hasMore && rows.Count > 0 ? EncodeCursor(rows[^1].CreatedAt, rows[^1].Id) : null;
         return Ok(new EventPage(items, nextCursor, hasMore));
     }
@@ -113,7 +119,7 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
         var entity = await db.Events.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
-        return entity is null ? NotFound() : Ok(ToResponse(entity));
+        return entity is null ? NotFound() : Ok(ToResponse(entity, coverUrl: await GetCoverUrlAsync(entity, cancellationToken)));
     }
 
     [HttpPut("{eventId:guid}")]
@@ -136,6 +142,35 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
         return Ok(ToResponse(entity));
     }
 
+    public sealed record SetCoverRequest(Guid? PhotoId);
+
+    [HttpPut("{eventId:guid}/cover")]
+    public async Task<ActionResult<EventResponse>> SetCover(Guid eventId, SetCoverRequest request, CancellationToken ct)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({photographerId.ToString()}, 0))", ct);
+        var entity = await db.Events.SingleOrDefaultAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", ct);
+        if (entity is null) return NotFound();
+        if (entity.Status is "archived" or "deleting") return Conflict(new { error = "This event cannot be edited." });
+        if (request.PhotoId.HasValue && !await db.Photos.AnyAsync(
+            p => p.Id == request.PhotoId && p.EventId == eventId && p.Status == "ready", ct))
+            return BadRequest(new { error = "Choose a ready photo from this event." });
+        entity.CoverPhotoId = request.PhotoId;
+        entity.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Ok(ToResponse(entity, coverUrl: await GetCoverUrlAsync(entity, ct)));
+    }
+
+    private async Task<string?> GetCoverUrlAsync(Event entity, CancellationToken ct)
+    {
+        if (!storage.IsConfigured || entity.CoverPhotoId is null) return null;
+        var key = await db.Photos.AsNoTracking().Where(p => p.Id == entity.CoverPhotoId && p.EventId == entity.Id && p.Status == "ready")
+            .Select(p => p.GalleryObjectKey ?? p.ObjectKey).SingleOrDefaultAsync(ct);
+        return key is null ? null : storage.CreateDownloadUrl(key);
+    }
     [HttpPost("{eventId:guid}/publish")]
     public Task<ActionResult<EventResponse>> Publish(Guid eventId, CancellationToken cancellationToken) =>
         SetStatus(eventId, "active", cancellationToken);
@@ -191,9 +226,9 @@ public sealed class EventsController(MomentBeeDbContext db) : ControllerBase
         return Guid.TryParse(subject, out photographerId);
     }
 
-    private static EventResponse ToResponse(Event entity, int photoCount = 0) => new(
+    private static EventResponse ToResponse(Event entity, int photoCount = 0, string? coverUrl = null) => new(
         entity.Id, entity.Name, entity.Location, entity.EventType, entity.EventDate, entity.Timezone, entity.Status,
-        entity.GuestGalleryEnabled, entity.RetentionUntil, entity.CreatedAt, entity.UpdatedAt, photoCount);
+        entity.GuestGalleryEnabled, entity.RetentionUntil, entity.CreatedAt, entity.UpdatedAt, photoCount, entity.CoverPhotoId, coverUrl);
 
     private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>
         Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{createdAt.UtcTicks}:{id:N}"))

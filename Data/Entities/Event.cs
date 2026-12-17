@@ -11,6 +11,7 @@ public sealed class Event
     public string Timezone { get; set; } = "Asia/Kolkata";
     public string Status { get; set; } = "draft";
     public bool GuestGalleryEnabled { get; set; }
+    public Guid? CoverPhotoId { get; set; }
     public DateTimeOffset? RetentionUntil { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;

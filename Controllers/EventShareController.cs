@@ -82,7 +82,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
 {
     public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt, string? ImageUrl, string? ThumbnailUrl);
     public sealed record StudioBrand(string? Name, string? ContactEmail, string? Website, string? LogoUrl);
-    public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, IReadOnlyList<PublicPhoto> Photos, StudioBrand? Studio);
+    public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate, string Timezone, IReadOnlyList<PublicPhoto> Photos, StudioBrand? Studio, string? CoverUrl);
 
     [HttpGet("{token}")]
     public async Task<ActionResult<PublicGallery>> Get(string token, CancellationToken cancellationToken)
@@ -126,6 +126,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
                 x.EventType,
                 x.EventDate,
                 x.Timezone,
+                x.CoverPhotoId,
                 StudioId = x.PhotographerId,
                 StudioName = x.Photographer.StudioName,
                 StudioEmail = x.Photographer.StudioContactEmail,
@@ -149,7 +150,9 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
                 storage.IsConfigured ? storage.CreateDownloadUrl(photo.GalleryObjectKey ?? photo.ObjectKey) : null,
                 storage.IsConfigured ? storage.CreateDownloadUrl(photo.ThumbnailObjectKey ?? photo.GalleryObjectKey ?? photo.ObjectKey) : null)).ToArray(),
             new StudioBrand(galleryData.StudioName, galleryData.StudioEmail, galleryData.StudioWebsite,
-                galleryData.HasStudioLogo ? $"/api/branding/{galleryData.StudioId}/logo?v={galleryData.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null));
+                galleryData.HasStudioLogo ? $"/api/branding/{galleryData.StudioId}/logo?v={galleryData.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null),
+            storage.IsConfigured && galleryData.Photos.FirstOrDefault(p => p.Id == galleryData.CoverPhotoId) is { } cover
+                ? storage.CreateDownloadUrl(cover.GalleryObjectKey ?? cover.ObjectKey) : null);
         logger.LogInformation("Served guest gallery metadata for event {EventId} with {PhotoCount} ready photos", gallery.Id, gallery.Photos.Count);
         return Ok(gallery);
     }
