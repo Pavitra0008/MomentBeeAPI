@@ -22,11 +22,13 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.ToTable("payment_orders");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.PlanCode).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.OfferCode).HasMaxLength(32);
             entity.Property(x => x.RazorpayOrderId).HasMaxLength(100).IsRequired();
             entity.Property(x => x.RazorpayPaymentId).HasMaxLength(100);
             entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
             entity.HasIndex(x => x.RazorpayOrderId).IsUnique();
             entity.HasIndex(x => x.RazorpayPaymentId).IsUnique();
+            entity.HasIndex(x => new { x.PhotographerId, x.OfferCode }).IsUnique();
             entity.HasIndex(x => new { x.PhotographerId, x.CreatedAt });
             entity.HasOne<Photographer>().WithMany().HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Restrict);
         });

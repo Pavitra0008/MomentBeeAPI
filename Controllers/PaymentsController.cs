@@ -15,11 +15,29 @@ namespace MomentBee.Api.Controllers;
 public sealed class PaymentsController(MomentBeeDbContext db, RazorpayService razorpay,
     ILogger<PaymentsController> logger) : ControllerBase
 {
-    public sealed record CreateOrderRequest(string PlanCode);
+    public sealed record CreateOrderRequest(string PlanCode, string? OfferCode);
     public sealed record VerifyRequest(string PaymentId, string Signature);
 
     private Guid? PhotographerId =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out var id) ? id : null;
+
+    [Authorize]
+    [HttpPost("quote")]
+    public async Task<IActionResult> Quote(CreateOrderRequest request, CancellationToken ct)
+    {
+        if (PhotographerId is not Guid photographerId) return Unauthorized();
+        var plan = request.PlanCode?.Trim().ToLowerInvariant() ?? "";
+        if (PlanPrices.AmountPaise(plan) is not int original) return BadRequest(new { error = "Unknown plan." });
+        var offer = PaymentOffers.Normalize(request.OfferCode);
+        if (offer is null || PaymentOffers.AmountPaise(offer) is not int amount)
+            return BadRequest(new { error = "Invalid offer code." });
+        var existing = await db.PaymentOrders.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.PhotographerId == photographerId && x.OfferCode == offer, ct);
+        if (existing?.Status == "paid") return Conflict(new { error = "This offer has already been used on your account." });
+        if (existing is not null && existing.PlanCode != plan)
+            return Conflict(new { error = "This offer is reserved for your earlier plan selection." });
+        return Ok(new { offerCode = offer, originalAmount = original, amount, currency = "INR" });
+    }
 
     [Authorize]
     [HttpPost("orders")]
@@ -30,16 +48,44 @@ public sealed class PaymentsController(MomentBeeDbContext db, RazorpayService ra
         var code = request.PlanCode?.Trim().ToLowerInvariant() ?? "";
         if (PlanPrices.AmountPaise(code) is not int amount) return BadRequest(new { error = "Unknown plan." });
 
+        var offer = PaymentOffers.Normalize(request.OfferCode);
+        if (offer is not null)
+        {
+            if (PaymentOffers.AmountPaise(offer) is not int discounted)
+                return BadRequest(new { error = "Invalid offer code." });
+            amount = discounted;
+        }
+
         var id = Guid.NewGuid();
         try
         {
+            // Reserve an offer once per account. Reopening checkout for the same plan reuses its order.
+            await using var transaction = offer is null ? null : await db.Database.BeginTransactionAsync(ct);
+            if (offer is not null)
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({photographerId.ToString()}, 0))", ct);
+                var existing = await db.PaymentOrders.AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.PhotographerId == photographerId && x.OfferCode == offer, ct);
+                if (existing?.Status == "paid")
+                    return Conflict(new { error = "This offer has already been used on your account." });
+                if (existing is not null)
+                {
+                    if (existing.PlanCode != code)
+                        return Conflict(new { error = "This offer is reserved for your earlier plan selection." });
+                    await transaction!.CommitAsync(ct);
+                    return Ok(new { id = existing.Id, orderId = existing.RazorpayOrderId, keyId = razorpay.KeyId,
+                        amount = existing.AmountPaise, currency = "INR" });
+                }
+            }
             var providerId = await razorpay.CreateOrderAsync(amount, id.ToString("N"), ct);
             db.PaymentOrders.Add(new PaymentOrder
             {
                 Id = id, PhotographerId = photographerId, PlanCode = code,
-                AmountPaise = amount, RazorpayOrderId = providerId
+                AmountPaise = amount, RazorpayOrderId = providerId, OfferCode = offer
             });
             await db.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
             return Ok(new { id, orderId = providerId, keyId = razorpay.KeyId, amount, currency = "INR" });
         }
         catch (HttpRequestException exception)

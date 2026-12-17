@@ -18,6 +18,12 @@ public static class PlanPrices
     };
 }
 
+public static class PaymentOffers
+{
+    public static string? Normalize(string? code) => string.IsNullOrWhiteSpace(code) ? null : code.Trim().ToUpperInvariant();
+    public static int? AmountPaise(string code) => code == "KRITI99" ? 100 : null;
+}
+
 public sealed class RazorpayService(HttpClient client, IConfiguration configuration)
 {
     public string? KeyId => configuration["Payments:Razorpay:KeyId"];

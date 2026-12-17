@@ -245,6 +245,10 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("OfferCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<DateTimeOffset?>("PaidAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -279,6 +283,9 @@ namespace MomentBee.Api.Data.Migrations
                         .IsUnique();
 
                     b.HasIndex("PhotographerId", "CreatedAt");
+
+                    b.HasIndex("PhotographerId", "OfferCode")
+                        .IsUnique();
 
                     b.ToTable("payment_orders", (string)null);
                 });
