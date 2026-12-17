@@ -20,4 +20,8 @@
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/Roboto.ttf" LogicalName="MomentBee.WatermarkFont.ttf" />
+    <None Update="Assets/Roboto-OFL.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

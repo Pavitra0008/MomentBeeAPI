@@ -427,6 +427,13 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("WatermarkEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("WatermarkText")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
                     b.HasKey("Id");
 
                     b.ToTable("photographers", (string)null);

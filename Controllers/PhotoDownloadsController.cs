@@ -144,9 +144,21 @@ public sealed class GuestPhotoDownloadsController(
     {
         var link = await ResolveLinkAsync(token, ct);
         if (link is null) return NotFound();
+
         if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is not configured yet." });
         var ids = request.PhotoIds.Distinct().ToArray();
         if (ids.Length is < 1 or > MaxGuestPhotos) return BadRequest(new { error = $"Select between 1 and {MaxGuestPhotos} photos." });
+        var enabled = await db.Events.AsNoTracking().Where(e => e.Id == link.EventId)
+            .Select(e => e.Photographer.WatermarkEnabled).SingleAsync(ct);
+        if (enabled)
+        {
+            var photos = await db.Photos.AsNoTracking().Where(p => p.EventId == link.EventId && p.Status == "ready" && ids.Contains(p.Id))
+                .Select(p => new { p.Id, p.OriginalFilename }).ToListAsync(ct);
+            if (photos.Count != ids.Length) return BadRequest(new { error = "One or more selected photos are unavailable." });
+            return Ok(photos.Select(p => new PhotoFileDownload(p.Id,
+                Path.ChangeExtension(Path.GetFileName((p.OriginalFilename ?? $"photo-{p.Id:N}").Replace('\\', '/')), ".webp"),
+                GuestWatermarkController.BuildUrl(token, p.Id, "display", true))).ToArray());
+        }
         var files = await PhotoFileDownloads.GetAsync(db, storage, link.EventId, ids, ct);
         return files.Length == ids.Length ? Ok(files) : BadRequest(new { error = "One or more selected photos are unavailable." });
     }
@@ -155,6 +167,7 @@ public sealed class GuestPhotoDownloadsController(
     {
         var link = await ResolveLinkAsync(token, cancellationToken);
         if (link is null) return NotFound();
+        if (await db.Events.AsNoTracking().AnyAsync(e => e.Id == link.EventId && e.Photographer.WatermarkEnabled, cancellationToken)) return StatusCode(410);
         var job = await db.DownloadJobs.AsNoTracking().SingleOrDefaultAsync(
             x => x.Id == jobId && x.EventId == link.EventId && x.RequesterAccessLinkId == link.Id,
             cancellationToken);
@@ -170,6 +183,7 @@ public sealed class GuestPhotoDownloadsController(
     {
         var link = await ResolveLinkAsync(token, cancellationToken);
         if (link is null) return NotFound();
+        if (await db.Events.AsNoTracking().AnyAsync(e => e.Id == link.EventId && e.Photographer.WatermarkEnabled, cancellationToken)) return StatusCode(410);
         var job = await db.DownloadJobs.AsNoTracking().SingleOrDefaultAsync(
             x => x.Id == jobId && x.EventId == link.EventId && x.RequesterAccessLinkId == link.Id,
             cancellationToken);

@@ -102,6 +102,16 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
         }, cancellationToken);
     }
 
+    public async Task UploadWebpAsync(string key, byte[] bytes, CancellationToken ct)
+    {
+        using var input = new MemoryStream(bytes, writable: false);
+        await Client.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = Bucket, Key = key, InputStream = input, ContentType = "image/webp",
+            DisablePayloadSigning = true, DisableDefaultChecksumValidation = true,
+            Headers = { CacheControl = "private, max-age=300" }
+        }, ct);
+    }
     public Task DeleteObjectAsync(string key, CancellationToken cancellationToken) =>
         Client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, cancellationToken);
 

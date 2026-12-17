@@ -41,6 +41,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.StudioName).HasMaxLength(160);
             entity.Property(x => x.StudioContactEmail).HasMaxLength(320);
             entity.Property(x => x.StudioWebsite).HasMaxLength(500);
+            entity.Property(x => x.WatermarkText).HasMaxLength(80);
             entity.Property(x => x.CreatedAt).HasColumnType("timestamp with time zone");
             entity.Property(x => x.UpdatedAt).HasColumnType("timestamp with time zone");
         });

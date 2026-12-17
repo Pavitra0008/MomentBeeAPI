@@ -31,6 +31,7 @@ builder.Services.AddHttpClient<RazorpayService>(client =>
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.Services.AddHostedService<DownloadArchiveWorker>();
+builder.Services.AddSingleton<GuestWatermarkService>();
 builder.Services.AddHostedService<PhotoProcessingWorker>();
 builder.Services.AddHostedService<EventPhotoCleanupWorker>();
 builder.Services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);

@@ -9,6 +9,8 @@ public sealed class Photographer
     public string? StudioContactEmail { get; set; }
     public string? StudioWebsite { get; set; }
     public byte[]? StudioLogo { get; set; }
+    public bool WatermarkEnabled { get; set; }
+    public string? WatermarkText { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<ExternalIdentity> ExternalIdentities { get; set; } = [];

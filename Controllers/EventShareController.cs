@@ -132,6 +132,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
                 StudioEmail = x.Photographer.StudioContactEmail,
                 StudioWebsite = x.Photographer.StudioWebsite,
                 HasStudioLogo = x.Photographer.StudioLogo != null,
+                x.Photographer.WatermarkEnabled,
                 StudioUpdatedAt = x.Photographer.UpdatedAt,
                 Photos = x.Photos.Where(photo => photo.Status == "ready")
                     .OrderByDescending(photo => photo.CreatedAt)
@@ -147,12 +148,15 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         var gallery = new PublicGallery(galleryData.Id, galleryData.Name, galleryData.Location, galleryData.EventType,
             galleryData.EventDate, galleryData.Timezone,
             galleryData.Photos.Select(photo => new PublicPhoto(photo.Id, photo.OriginalFilename, photo.CreatedAt,
-                storage.IsConfigured ? storage.CreateDownloadUrl(photo.GalleryObjectKey ?? photo.ObjectKey) : null,
-                storage.IsConfigured ? storage.CreateDownloadUrl(photo.ThumbnailObjectKey ?? photo.GalleryObjectKey ?? photo.ObjectKey) : null)).ToArray(),
+                galleryData.WatermarkEnabled ? GuestWatermarkController.BuildUrl(token, photo.Id, "display") :
+                    storage.IsConfigured ? storage.CreateDownloadUrl(photo.GalleryObjectKey ?? photo.ObjectKey) : null,
+                galleryData.WatermarkEnabled ? GuestWatermarkController.BuildUrl(token, photo.Id, "thumbnail") :
+                    storage.IsConfigured ? storage.CreateDownloadUrl(photo.ThumbnailObjectKey ?? photo.GalleryObjectKey ?? photo.ObjectKey) : null)).ToArray(),
             new StudioBrand(galleryData.StudioName, galleryData.StudioEmail, galleryData.StudioWebsite,
                 galleryData.HasStudioLogo ? $"/api/branding/{galleryData.StudioId}/logo?v={galleryData.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null),
             storage.IsConfigured && galleryData.Photos.FirstOrDefault(p => p.Id == galleryData.CoverPhotoId) is { } cover
-                ? storage.CreateDownloadUrl(cover.GalleryObjectKey ?? cover.ObjectKey) : null);
+                ? galleryData.WatermarkEnabled ? GuestWatermarkController.BuildUrl(token, cover.Id, "display")
+                    : storage.CreateDownloadUrl(cover.GalleryObjectKey ?? cover.ObjectKey) : null);
         logger.LogInformation("Served guest gallery metadata for event {EventId} with {PhotoCount} ready photos", gallery.Id, gallery.Photos.Count);
         return Ok(gallery);
     }
