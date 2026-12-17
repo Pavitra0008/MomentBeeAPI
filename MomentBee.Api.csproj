@@ -21,7 +21,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Assets/Roboto.ttf" LogicalName="MomentBee.WatermarkFont.ttf" />
-    <None Update="Assets/Roboto-OFL.txt" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Assets/DancingScript.ttf" LogicalName="MomentBee.WatermarkFont.ttf" />
+    <None Update="Assets/DancingScript-OFL.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
+
