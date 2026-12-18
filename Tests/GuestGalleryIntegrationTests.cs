@@ -38,17 +38,19 @@ public sealed class GuestGalleryIntegrationTests
         const string token = "integration-test-token-with-at-least-32-characters";
         var photographer = new Photographer { DisplayName = "Test studio" };
         var ev = new Event { Name = "Test event", PhotographerId = photographer.Id, Status = "active", GuestGalleryEnabled = true };
+        var folder = new EventFolder { EventId = ev.Id, Name = "Haldi", NameKey = "HALDI" };
         var timestamp = DateTimeOffset.UtcNow;
         await using (var seed = new MomentBeeDbContext(options))
         {
             await seed.Database.EnsureCreatedAsync();
             seed.Add(photographer);
             seed.Add(ev);
+            seed.Add(folder);
             seed.Add(new EventAccessLink { EventId = ev.Id, TokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))) });
             for (var i = 0; i < 125; i++)
                 seed.Add(new Photo { EventId = ev.Id, UploadedByPhotographerId = photographer.Id,
                     ObjectKey = $"events/{ev.Id:N}/photos/{i}/display.webp", ContentType = "image/webp",
-                    Status = "ready", SizeBytes = 100, CreatedAt = timestamp });
+                    Status = "ready", SizeBytes = 100, CreatedAt = timestamp, FolderId = i < 60 ? folder.Id : null });
             await seed.SaveChangesAsync();
         }
 
@@ -61,7 +63,7 @@ public sealed class GuestGalleryIntegrationTests
         {
             await using var db = new MomentBeeDbContext(options);
             var controller = new PublicGalleryController(db, storage, NullLogger<PublicGalleryController>.Instance);
-            var result = await controller.GetForEvent(ev.Id, token, 50, cursor, CancellationToken.None);
+            var result = await controller.GetForEvent(ev.Id, token, 50, cursor, null, CancellationToken.None);
             return Assert.IsType<PublicGalleryController.PublicGallery>(Assert.IsType<OkObjectResult>(result.Result).Value);
         }
 
@@ -72,6 +74,17 @@ public sealed class GuestGalleryIntegrationTests
         Assert.Equal(new[] { 50, 50, 25 }, new[] { first.Photos.Count, second.Photos.Count, third.Photos.Count });
         Assert.False(third.HasMore);
         Assert.Equal(125, first.Photos.Concat(second.Photos).Concat(third.Photos).Select(p => p.Id).Distinct().Count());
+        await using (var db = new MomentBeeDbContext(options))
+        {
+            var controller = new PublicGalleryController(db, storage, NullLogger<PublicGalleryController>.Instance);
+            var filtered = await controller.GetForEvent(ev.Id, token, 100, null, folder.Id, CancellationToken.None);
+            var gallery = Assert.IsType<PublicGalleryController.PublicGallery>(Assert.IsType<OkObjectResult>(filtered.Result).Value);
+            Assert.Equal(60, gallery.Photos.Count);
+            Assert.All(gallery.Photos, photo => Assert.Equal(folder.Id, photo.FolderId));
+            Assert.Equal(60, Assert.Single(gallery.Folders).PhotoCount);
+            var missing = await controller.GetForEvent(ev.Id, token, 100, null, Guid.NewGuid(), CancellationToken.None);
+            Assert.IsType<NotFoundResult>(missing.Result);
+        }
 
         var concurrent = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => Page(null)));
         Assert.All(concurrent, page => Assert.Equal(first.Photos.Select(p => p.Id), page.Photos.Select(p => p.Id)));

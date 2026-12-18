@@ -80,21 +80,22 @@ public sealed class EventShareController(MomentBeeDbContext db, ILogger<EventSha
 [Route("api/gallery")]
 public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorage storage, ILogger<PublicGalleryController> logger) : ControllerBase
 {
-    public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt, string? ImageUrl, string? ThumbnailUrl);
+    public sealed record PublicPhoto(Guid Id, string? Filename, DateTimeOffset UploadedAt, string? ImageUrl, string? ThumbnailUrl, Guid? FolderId);
+    public sealed record PublicFolder(Guid Id, string Name, int PhotoCount);
     public sealed record StudioBrand(string? Name, string? ContactEmail, string? Website, string? LogoUrl);
     public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate,
         string Timezone, IReadOnlyList<PublicPhoto> Photos, StudioBrand? Studio, string? CoverUrl,
-        int PhotoCount, string? NextCursor, bool HasMore);
+        int PhotoCount, string? NextCursor, bool HasMore, IReadOnlyList<PublicFolder> Folders);
 
     [HttpGet("{token}")]
-    public Task<ActionResult<PublicGallery>> Get(string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, CancellationToken ct)
-        => ResolveGallery(null, token, pageSize, cursor, ct);
+    public Task<ActionResult<PublicGallery>> Get(string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, [FromQuery] Guid? folderId, CancellationToken ct)
+        => ResolveGallery(null, token, pageSize, cursor, folderId, ct);
 
     [HttpGet("{eventId:guid}/{token}")]
-    public Task<ActionResult<PublicGallery>> GetForEvent(Guid eventId, string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, CancellationToken ct)
-        => ResolveGallery(eventId, token, pageSize, cursor, ct);
+    public Task<ActionResult<PublicGallery>> GetForEvent(Guid eventId, string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, [FromQuery] Guid? folderId, CancellationToken ct)
+        => ResolveGallery(eventId, token, pageSize, cursor, folderId, ct);
 
-    private async Task<ActionResult<PublicGallery>> ResolveGallery(Guid? expectedEventId, string token, int? pageSize, string? cursor, CancellationToken ct)
+    private async Task<ActionResult<PublicGallery>> ResolveGallery(Guid? expectedEventId, string token, int? pageSize, string? cursor, Guid? folderId, CancellationToken ct)
     {
         if (token.Length is < 32 or > 128) return NotFound();
         if (pageSize is < 1 or > 100) return BadRequest(new { error = "pageSize must be between 1 and 100." });
@@ -125,11 +126,20 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         var allPhotos = db.Photos.AsNoTracking().Where(p => p.EventId == gallery.Id && p.Status == "ready");
         var count = await allPhotos.CountAsync(ct);
         var query = allPhotos;
+        if (folderId.HasValue)
+        {
+            if (!await db.EventFolders.AnyAsync(f => f.Id == folderId && f.EventId == gallery.Id, ct)) return NotFound();
+            query = query.Where(p => p.FolderId == folderId);
+        }
+        var folders = await db.EventFolders.AsNoTracking().Where(f => f.EventId == gallery.Id)
+            .OrderBy(f => f.CreatedAt).ThenBy(f => f.Id)
+            .Select(f => new PublicFolder(f.Id, f.Name, db.Photos.Count(p => p.EventId == gallery.Id && p.FolderId == f.Id && p.Status == "ready")))
+            .ToListAsync(ct);
         if (cursor is not null)
             query = query.Where(p => p.CreatedAt < before || (p.CreatedAt == before && p.Id.CompareTo(beforeId) < 0));
         query = query.OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.Id);
         if (limit.HasValue) query = query.Take(limit.Value + 1);
-        var rows = await query.Select(p => new { p.Id, p.OriginalFilename, p.CreatedAt, p.ObjectKey, p.GalleryObjectKey, p.ThumbnailObjectKey }).ToListAsync(ct);
+        var rows = await query.Select(p => new { p.Id, p.OriginalFilename, p.CreatedAt, p.ObjectKey, p.GalleryObjectKey, p.ThumbnailObjectKey, p.FolderId }).ToListAsync(ct);
         var hasMore = limit.HasValue && rows.Count > limit.Value;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
 
@@ -138,7 +148,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
 
         var photos = rows.Select(p => new PublicPhoto(p.Id, p.OriginalFilename, p.CreatedAt,
             ImageUrl(p.Id, p.GalleryObjectKey ?? p.ObjectKey, "display"),
-            ImageUrl(p.Id, p.ThumbnailObjectKey ?? p.GalleryObjectKey ?? p.ObjectKey, "thumbnail"))).ToArray();
+            ImageUrl(p.Id, p.ThumbnailObjectKey ?? p.GalleryObjectKey ?? p.ObjectKey, "thumbnail"), p.FolderId)).ToArray();
         string? coverUrl = null;
         if (gallery.CoverPhotoId.HasValue)
         {
@@ -151,7 +161,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         return Ok(new PublicGallery(gallery.Id, gallery.Name, gallery.Location, gallery.EventType, gallery.EventDate,
             gallery.Timezone, photos, new StudioBrand(gallery.StudioName, gallery.StudioEmail, gallery.StudioWebsite,
                 gallery.HasStudioLogo ? $"/api/branding/{gallery.StudioId}/logo?v={gallery.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null),
-            coverUrl, count, next, hasMore));
+            coverUrl, count, next, hasMore, folders));
     }
 
     private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>

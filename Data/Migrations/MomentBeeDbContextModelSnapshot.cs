@@ -205,6 +205,36 @@ namespace MomentBee.Api.Data.Migrations
                     b.ToTable("event_access_links", (string)null);
                 });
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.EventFolder", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("NameKey")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId", "NameKey")
+                        .IsUnique();
+
+                    b.ToTable("event_folders", (string)null);
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.ExternalIdentity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -314,6 +344,9 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("FolderId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("GalleryObjectKey")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
@@ -370,7 +403,11 @@ namespace MomentBee.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("FolderId");
+
                     b.HasIndex("UploadedByPhotographerId", "CreatedAt");
+
+                    b.HasIndex("EventId", "FolderId", "CreatedAt", "Id");
 
                     b.HasIndex("EventId", "Status", "CreatedAt", "Id")
                         .IsDescending(false, false, true, true);
@@ -547,6 +584,15 @@ namespace MomentBee.Api.Data.Migrations
                     b.Navigation("Event");
                 });
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.EventFolder", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Event", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.ExternalIdentity", b =>
                 {
                     b.HasOne("MomentBee.Api.Data.Entities.Photographer", "Photographer")
@@ -574,6 +620,11 @@ namespace MomentBee.Api.Data.Migrations
                         .HasForeignKey("EventId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("MomentBee.Api.Data.Entities.EventFolder", null)
+                        .WithMany()
+                        .HasForeignKey("FolderId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("MomentBee.Api.Data.Entities.Photographer", "UploadedByPhotographer")
                         .WithMany()

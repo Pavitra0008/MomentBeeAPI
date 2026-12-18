@@ -22,7 +22,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
     public sealed record UploadRequest(string Filename, string ContentType, long SizeBytes);
     public sealed record UploadResponse(Guid PhotoId, string UploadUrl, string ContentType, DateTimeOffset UploadUrlExpiresAt);
     public sealed record PhotoProcessingStatus(string Status, long? GallerySizeBytes);
-    public sealed record PhotoResponse(Guid Id, string? Filename, string ContentType, long SizeBytes, long? GallerySizeBytes, DateTimeOffset UploadedAt, string ImageUrl, string ThumbnailUrl);
+    public sealed record PhotoResponse(Guid Id, string? Filename, string ContentType, long SizeBytes, long? GallerySizeBytes, DateTimeOffset UploadedAt, string ImageUrl, string ThumbnailUrl, Guid? FolderId);
     public sealed record PhotoPage(IReadOnlyList<PhotoResponse> Items, string? NextCursor, bool HasMore);
 
     [HttpGet]
@@ -30,6 +30,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         Guid eventId,
         [FromQuery] int pageSize = DefaultPageSize,
         [FromQuery] string? cursor = null,
+        [FromQuery] Guid? folderId = null,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
@@ -47,6 +48,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         }
 
         var query = db.Photos.AsNoTracking().Where(x => x.EventId == eventId && x.Status == "ready");
+        if (folderId.HasValue) query = query.Where(x => x.FolderId == folderId);
         if (beforeCreatedAt.HasValue)
         {
             var createdAt = beforeCreatedAt.Value;
@@ -55,13 +57,13 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         }
         var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
             .Take(pageSize + 1)
-            .Select(x => new { x.Id, x.OriginalFilename, x.ContentType, x.SizeBytes, x.GallerySizeBytes, x.CreatedAt, x.ObjectKey, x.GalleryObjectKey, x.ThumbnailObjectKey })
+            .Select(x => new { x.Id, x.OriginalFilename, x.ContentType, x.SizeBytes, x.GallerySizeBytes, x.CreatedAt, x.ObjectKey, x.GalleryObjectKey, x.ThumbnailObjectKey, x.FolderId })
             .ToListAsync(cancellationToken);
         var hasMore = rows.Count > pageSize;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
         var items = rows.Select(x => new PhotoResponse(x.Id, x.OriginalFilename, x.GalleryObjectKey is null ? x.ContentType : "image/webp", x.SizeBytes, x.GallerySizeBytes,
             x.CreatedAt, storage.CreateDownloadUrl(x.GalleryObjectKey ?? x.ObjectKey),
-            storage.CreateDownloadUrl(x.ThumbnailObjectKey ?? x.GalleryObjectKey ?? x.ObjectKey))).ToArray();
+            storage.CreateDownloadUrl(x.ThumbnailObjectKey ?? x.GalleryObjectKey ?? x.ObjectKey), x.FolderId)).ToArray();
         var nextCursor = hasMore && rows.Count > 0 ? EncodeCursor(rows[^1].CreatedAt, rows[^1].Id) : null;
         return Ok(new PhotoPage(items, nextCursor, hasMore));
     }

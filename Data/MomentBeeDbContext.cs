@@ -10,6 +10,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
     public DbSet<Event> Events => Set<Event>();
     public DbSet<EventAccessLink> EventAccessLinks => Set<EventAccessLink>();
     public DbSet<Photo> Photos => Set<Photo>();
+    public DbSet<EventFolder> EventFolders => Set<EventFolder>();
     public DbSet<PlanEntitlement> PlanEntitlements => Set<PlanEntitlement>();
     public DbSet<PaymentOrder> PaymentOrders => Set<PaymentOrder>();
     public DbSet<DownloadJob> DownloadJobs => Set<DownloadJob>();
@@ -83,6 +84,16 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
                 .HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<EventFolder>(entity =>
+        {
+            entity.ToTable("event_folders");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.NameKey).HasMaxLength(80).IsRequired();
+            entity.HasIndex(x => new { x.EventId, x.NameKey }).IsUnique();
+            entity.HasOne<Event>().WithMany().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<Photo>(entity =>
         {
             entity.ToTable("photos", table =>
@@ -96,6 +107,8 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             });
             entity.HasKey(x => x.Id);
             entity.Property(x => x.ObjectKey).HasMaxLength(1024).IsRequired();
+            entity.HasOne<EventFolder>().WithMany().HasForeignKey(x => x.FolderId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(x => new { x.EventId, x.FolderId, x.CreatedAt, x.Id });
             entity.Property(x => x.UploadObjectKey).HasMaxLength(1024);
             entity.Property(x => x.GalleryObjectKey).HasMaxLength(1024);
             entity.Property(x => x.ThumbnailObjectKey).HasMaxLength(1024);
