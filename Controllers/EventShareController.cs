@@ -18,7 +18,14 @@ public sealed class EventShareController(MomentBeeDbContext db, ILogger<EventSha
     public sealed record CreateShareLinkRequest(int? ExpiresInDays = 30);
 
     [HttpPost]
-    public async Task<ActionResult<ShareLinkResponse>> Create(Guid eventId, CreateShareLinkRequest request, CancellationToken cancellationToken)
+    public Task<ActionResult<ShareLinkResponse>> Create(Guid eventId, CreateShareLinkRequest request, CancellationToken cancellationToken)
+        => CreateLink(eventId, null, request, cancellationToken);
+
+    [HttpPost("/api/events/{eventId:guid}/folders/{folderId:guid}/share-link")]
+    public Task<ActionResult<ShareLinkResponse>> CreateFolder(Guid eventId, Guid folderId, CreateShareLinkRequest request, CancellationToken cancellationToken)
+        => CreateLink(eventId, folderId, request, cancellationToken);
+
+    private async Task<ActionResult<ShareLinkResponse>> CreateLink(Guid eventId, Guid? folderId, CreateShareLinkRequest request, CancellationToken cancellationToken)
     {
         if (request.ExpiresInDays is < 1 or > 365)
         {
@@ -41,13 +48,15 @@ public sealed class EventShareController(MomentBeeDbContext db, ILogger<EventSha
             logger.LogWarning("Guest share link was requested for unavailable event {EventId} with status {EventStatus}", eventId, eventEntity.Status);
             return Conflict(new { error = "Archived events cannot have an active guest link." });
         }
+        if (folderId.HasValue && !await db.EventFolders.AnyAsync(f => f.Id == folderId && f.EventId == eventId, cancellationToken))
+            return NotFound();
 
         var now = DateTimeOffset.UtcNow;
         var expiresAt = request.ExpiresInDays.HasValue ? now.AddDays(request.ExpiresInDays.Value) : (DateTimeOffset?)null;
         if (eventEntity.RetentionUntil.HasValue && (!expiresAt.HasValue || eventEntity.RetentionUntil < expiresAt))
             expiresAt = eventEntity.RetentionUntil;
         var activeLinks = await db.EventAccessLinks
-            .Where(x => x.EventId == eventId && x.RevokedAt == null)
+            .Where(x => x.EventId == eventId && x.FolderId == folderId && x.RevokedAt == null)
             .ToListAsync(cancellationToken);
         foreach (var link in activeLinks) link.RevokedAt = now;
 
@@ -59,6 +68,7 @@ public sealed class EventShareController(MomentBeeDbContext db, ILogger<EventSha
         var accessLink = new EventAccessLink
         {
             EventId = eventId,
+            FolderId = folderId,
             TokenHash = tokenHash,
             ExpiresAt = expiresAt,
             CreatedAt = now
@@ -85,7 +95,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
     public sealed record StudioBrand(string? Name, string? ContactEmail, string? Website, string? LogoUrl);
     public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate,
         string Timezone, IReadOnlyList<PublicPhoto> Photos, StudioBrand? Studio, string? CoverUrl,
-        int PhotoCount, string? NextCursor, bool HasMore, IReadOnlyList<PublicFolder> Folders);
+        int PhotoCount, string? NextCursor, bool HasMore, IReadOnlyList<PublicFolder> Folders, Guid? SharedFolderId = null);
 
     [HttpGet("{token}")]
     public Task<ActionResult<PublicGallery>> Get(string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, [FromQuery] Guid? folderId, CancellationToken ct)
@@ -110,7 +120,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         var now = DateTimeOffset.UtcNow;
         var link = await db.EventAccessLinks.AsNoTracking()
             .Where(x => x.TokenHash == hash && x.RevokedAt == null && (x.ExpiresAt == null || x.ExpiresAt > now))
-            .Select(x => new { x.EventId }).SingleOrDefaultAsync(ct);
+            .Select(x => new { x.EventId, x.FolderId }).SingleOrDefaultAsync(ct);
         if (link is null || (expectedEventId.HasValue && expectedEventId != link.EventId)) return NotFound();
 
         var gallery = await db.Events.AsNoTracking()
@@ -124,6 +134,12 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         if (gallery is null) return NotFound();
 
         var allPhotos = db.Photos.AsNoTracking().Where(p => p.EventId == gallery.Id && p.Status == "ready");
+        if (link.FolderId.HasValue)
+        {
+            if (!await db.EventFolders.AnyAsync(f => f.Id == link.FolderId && f.EventId == gallery.Id, ct)) return NotFound();
+            allPhotos = allPhotos.Where(p => p.FolderId == link.FolderId);
+            if (folderId.HasValue && folderId != link.FolderId) return NotFound();
+        }
         var count = await allPhotos.CountAsync(ct);
         var query = allPhotos;
         if (folderId.HasValue)
@@ -131,7 +147,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
             if (!await db.EventFolders.AnyAsync(f => f.Id == folderId && f.EventId == gallery.Id, ct)) return NotFound();
             query = query.Where(p => p.FolderId == folderId);
         }
-        var folders = await db.EventFolders.AsNoTracking().Where(f => f.EventId == gallery.Id)
+        var folders = await db.EventFolders.AsNoTracking().Where(f => f.EventId == gallery.Id && (!link.FolderId.HasValue || f.Id == link.FolderId))
             .OrderBy(f => f.CreatedAt).ThenBy(f => f.Id)
             .Select(f => new PublicFolder(f.Id, f.Name, db.Photos.Count(p => p.EventId == gallery.Id && p.FolderId == f.Id && p.Status == "ready")))
             .ToListAsync(ct);
@@ -161,7 +177,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         return Ok(new PublicGallery(gallery.Id, gallery.Name, gallery.Location, gallery.EventType, gallery.EventDate,
             gallery.Timezone, photos, new StudioBrand(gallery.StudioName, gallery.StudioEmail, gallery.StudioWebsite,
                 gallery.HasStudioLogo ? $"/api/branding/{gallery.StudioId}/logo?v={gallery.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null),
-            coverUrl, count, next, hasMore, folders));
+            coverUrl, count, next, hasMore, folders, link.FolderId));
     }
 
     private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>

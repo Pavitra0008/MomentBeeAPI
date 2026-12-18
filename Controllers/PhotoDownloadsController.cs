@@ -148,6 +148,9 @@ public sealed class GuestPhotoDownloadsController(
         if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is not configured yet." });
         var ids = request.PhotoIds.Distinct().ToArray();
         if (ids.Length is < 1 or > MaxGuestPhotos) return BadRequest(new { error = $"Select between 1 and {MaxGuestPhotos} photos." });
+        if (link.FolderId.HasValue && await db.Photos.AsNoTracking().CountAsync(
+            p => p.EventId == link.EventId && p.FolderId == link.FolderId && p.Status == "ready" && ids.Contains(p.Id), ct) != ids.Length)
+            return BadRequest(new { error = "One or more selected photos are unavailable." });
         var enabled = await db.Events.AsNoTracking().Where(e => e.Id == link.EventId)
             .Select(e => e.Photographer.WatermarkEnabled).SingleAsync(ct);
         if (enabled)

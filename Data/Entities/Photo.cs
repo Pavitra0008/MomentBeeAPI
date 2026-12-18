@@ -5,6 +5,7 @@ public sealed class Photo
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid EventId { get; set; }
     public Guid? FolderId { get; set; }
+    public string? ContentHash { get; set; }
     public Guid UploadedByPhotographerId { get; set; }
     public required string ObjectKey { get; set; }
     public string? UploadObjectKey { get; set; }

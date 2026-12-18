@@ -70,6 +70,9 @@ public sealed class EventFoldersController(MomentBeeDbContext db) : ControllerBa
         if (!await OwnsEvent(eventId, ct)) return NotFound();
         var folder = await db.EventFolders.SingleOrDefaultAsync(f => f.Id == folderId && f.EventId == eventId, ct);
         if (folder is null) return NotFound();
+        var now = DateTimeOffset.UtcNow;
+        await db.EventAccessLinks.Where(l => l.EventId == eventId && l.FolderId == folderId && l.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(l => l.RevokedAt, now), ct);
         db.EventFolders.Remove(folder); // The FK clears assignments and preserves photos.
         await db.SaveChangesAsync(ct);
         return NoContent();

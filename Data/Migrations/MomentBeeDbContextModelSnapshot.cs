@@ -183,6 +183,9 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("FolderId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("PinHash")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -201,6 +204,8 @@ namespace MomentBee.Api.Data.Migrations
                         .IsUnique();
 
                     b.HasIndex("EventId", "ExpiresAt");
+
+                    b.HasIndex("EventId", "FolderId");
 
                     b.ToTable("event_access_links", (string)null);
                 });
@@ -333,6 +338,10 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("CapturedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ContentHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("ContentType")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -405,7 +414,13 @@ namespace MomentBee.Api.Data.Migrations
 
                     b.HasIndex("FolderId");
 
+                    b.HasIndex("EventId", "ContentHash")
+                        .IsUnique()
+                        .HasFilter("\"ContentHash\" IS NOT NULL AND \"Status\" = 'ready'");
+
                     b.HasIndex("UploadedByPhotographerId", "CreatedAt");
+
+                    b.HasIndex("UploadedByPhotographerId", "ContentHash", "Status");
 
                     b.HasIndex("EventId", "FolderId", "CreatedAt", "Id");
 
@@ -420,7 +435,7 @@ namespace MomentBee.Api.Data.Migrations
 
                             t.HasCheckConstraint("ck_photos_size_positive", "\"SizeBytes\" > 0");
 
-                            t.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('uploading','uploaded','processing','ready','failed','deleting','deleted')");
+                            t.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('uploading','uploaded','processing','ready','failed','deleting','deleted','duplicate')");
 
                             t.HasCheckConstraint("ck_photos_thumbnail_size_positive", "\"ThumbnailSizeBytes\" IS NULL OR \"ThumbnailSizeBytes\" > 0");
 

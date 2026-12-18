@@ -142,6 +142,29 @@ public sealed class EventsController(MomentBeeDbContext db, R2PhotoStorage stora
         return Ok(ToResponse(entity));
     }
 
+    public sealed record RenameEventRequest([param: Required, StringLength(200, MinimumLength = 1)] string Name);
+
+    [HttpPatch("{eventId:guid}/name")]
+    public async Task<ActionResult<EventResponse>> Rename(Guid eventId, RenameEventRequest request, CancellationToken ct)
+    {
+        if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
+        var name = request.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 200)
+            return BadRequest(new { error = "Enter an event name up to 200 characters." });
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({photographerId.ToString()}, 0))", ct);
+        var entity = await db.Events.SingleOrDefaultAsync(
+            x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", ct);
+        if (entity is null) return NotFound();
+        if (entity.Status is "archived" or "deleting") return Conflict(new { error = "This event cannot be edited." });
+        entity.Name = name;
+        entity.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Ok(ToResponse(entity));
+    }
+
     public sealed record SetCoverRequest(Guid? PhotoId);
 
     [HttpPut("{eventId:guid}/cover")]

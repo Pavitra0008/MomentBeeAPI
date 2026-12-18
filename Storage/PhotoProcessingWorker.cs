@@ -126,6 +126,9 @@ public sealed class PhotoProcessingWorker(
                 && x.ProcessingStartedAt != null, cancellationToken);
             var sourceObjectKey = photo.UploadObjectKey ?? photo.ObjectKey;
             await storage.DownloadObjectToFileAsync(sourceObjectKey, sourcePath, MaxDownloadBytes, cancellationToken);
+            string contentHash;
+            await using (var source = File.OpenRead(sourcePath))
+                contentHash = await PhotoContentIdentity.HashAsync(source, cancellationToken);
 
             using var codec = SKCodec.Create(sourcePath);
             if (codec is null) throw new InvalidDataException("The uploaded file is not a decodable image.");
@@ -151,14 +154,40 @@ public sealed class PhotoProcessingWorker(
             var displaySize = EncodeVariant(bitmap, orientation, displayPath, DisplayMaxEdge, DisplayWebpQuality);
             var thumbnailSize = EncodeVariant(bitmap, orientation, thumbnailPath, ThumbnailMaxEdge, ThumbnailWebpQuality);
 
-            displayKey = $"events/{photo.EventId:N}/photos/{photo.Id:N}/display.webp";
-            thumbnailKey = $"events/{photo.EventId:N}/photos/{photo.Id:N}/thumbnail.webp";
-            await storage.UploadImageAsync(displayKey, displayPath, cancellationToken);
-            await storage.UploadImageAsync(thumbnailKey, thumbnailPath, cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            await LockPhotoAssetsAsync(db, photo.UploadedByPhotographerId, cancellationToken);
+            var sameEvent = !claim.IsLegacyReadyPhoto && await db.Photos.AnyAsync(p =>
+                p.EventId == photo.EventId && p.ContentHash == contentHash && p.Status == "ready", cancellationToken);
+            if (sameEvent)
+            {
+                photo.Status = "duplicate";
+                photo.ProcessingStartedAt = null;
+                photo.UpdatedAt = DateTimeOffset.UtcNow;
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                logger.LogInformation("Skipped duplicate photo {PhotoId} in event {EventId}", photo.Id, photo.EventId);
+                return; // Temporary upload is removed by the cleanup sweep.
+            }
+            var shared = !claim.IsLegacyReadyPhoto;
+            var existing = shared ? await db.Photos.AsNoTracking().FirstOrDefaultAsync(p =>
+                p.UploadedByPhotographerId == photo.UploadedByPhotographerId && p.ContentHash == contentHash && p.Status == "ready", cancellationToken) : null;
+            var prefix = shared ? PhotoContentIdentity.SharedPrefix(photo.UploadedByPhotographerId, contentHash) : $"events/{photo.EventId:N}/photos/{photo.Id:N}";
+            var targetDisplay = existing?.GalleryObjectKey ?? $"{prefix}/display.webp";
+            var targetThumbnail = existing?.ThumbnailObjectKey ?? $"{prefix}/thumbnail.webp";
+            if (existing is null)
+            {
+                // Only legacy, photo-owned keys may be deleted by the failure handler.
+                if (!shared) { displayKey = targetDisplay; thumbnailKey = targetThumbnail; }
+                await storage.UploadImageAsync(targetDisplay, displayPath, cancellationToken);
+                await storage.UploadImageAsync(targetThumbnail, thumbnailPath, cancellationToken);
+            }
+            var finalDisplay = targetDisplay;
+            var finalThumbnail = targetThumbnail;
 
-            photo.GalleryObjectKey = displayKey;
-            photo.ThumbnailObjectKey = thumbnailKey;
-            photo.ObjectKey = displayKey;
+            photo.GalleryObjectKey = finalDisplay;
+            photo.ThumbnailObjectKey = finalThumbnail;
+            photo.ObjectKey = finalDisplay;
+            if (shared) photo.ContentHash = contentHash;
             photo.UploadObjectKey = sourceObjectKey;
             photo.GallerySizeBytes = displaySize;
             photo.ThumbnailSizeBytes = thumbnailSize;
@@ -168,6 +197,7 @@ public sealed class PhotoProcessingWorker(
             photo.ProcessingStartedAt = null;
             photo.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             logger.LogInformation("Processed photo {PhotoId}: {Width}x{Height}, original {OriginalBytes} bytes, gallery {GalleryBytes} bytes, thumbnail {ThumbnailBytes} bytes in {ElapsedMs} ms",
                 photo.Id, displayWidth, displayHeight, photo.SizeBytes, displaySize, thumbnailSize, timer.ElapsedMilliseconds);
             try
@@ -209,11 +239,31 @@ public sealed class PhotoProcessingWorker(
         }
     }
 
+    internal static Task<int> LockPhotoAssetsAsync(MomentBeeDbContext db, Guid photographerId, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({photographerId.ToString()}, 0))", ct);
+
     private async Task CleanupUnneededR2ObjectsAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<MomentBeeDbContext>();
         var now = DateTimeOffset.UtcNow;
+        var duplicates = await db.Photos.Where(x => x.Status == "duplicate" && x.UploadObjectKey != null)
+            .OrderBy(x => x.UpdatedAt).Take(10).ToListAsync(cancellationToken);
+        foreach (var photo in duplicates)
+        {
+            try
+            {
+                await storage.DeleteObjectAsync(photo.UploadObjectKey!, cancellationToken);
+                photo.UploadObjectKey = null;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            { logger.LogWarning(exception, "Could not remove duplicate temporary upload {PhotoId}", photo.Id); }
+        }
+        // Keep the short-lived status receipt long enough for clients to observe it.
+        await db.Photos.Where(x => x.Status == "duplicate" && x.UploadObjectKey == null && x.UpdatedAt < now.AddDays(-1))
+            .ExecuteDeleteAsync(cancellationToken);
         var abandonedUploads = await db.Photos
             .Where(x => x.Status == "uploading" && x.UploadObjectKey != null && x.UpdatedAt < now.AddMinutes(-30))
             .OrderBy(x => x.UpdatedAt).Take(10).ToListAsync(cancellationToken);

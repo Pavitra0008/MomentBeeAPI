@@ -36,6 +36,7 @@ public sealed class GuestGalleryIntegrationTests
 
         var options = new DbContextOptionsBuilder<MomentBeeDbContext>().UseNpgsql(connection).Options;
         const string token = "integration-test-token-with-at-least-32-characters";
+        const string folderToken = "integration-folder-token-with-at-least-32-characters";
         var photographer = new Photographer { DisplayName = "Test studio" };
         var ev = new Event { Name = "Test event", PhotographerId = photographer.Id, Status = "active", GuestGalleryEnabled = true };
         var folder = new EventFolder { EventId = ev.Id, Name = "Haldi", NameKey = "HALDI" };
@@ -47,6 +48,7 @@ public sealed class GuestGalleryIntegrationTests
             seed.Add(ev);
             seed.Add(folder);
             seed.Add(new EventAccessLink { EventId = ev.Id, TokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))) });
+            seed.Add(new EventAccessLink { EventId = ev.Id, FolderId = folder.Id, TokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folderToken))) });
             for (var i = 0; i < 125; i++)
                 seed.Add(new Photo { EventId = ev.Id, UploadedByPhotographerId = photographer.Id,
                     ObjectKey = $"events/{ev.Id:N}/photos/{i}/display.webp", ContentType = "image/webp",
@@ -84,6 +86,14 @@ public sealed class GuestGalleryIntegrationTests
             Assert.Equal(60, Assert.Single(gallery.Folders).PhotoCount);
             var missing = await controller.GetForEvent(ev.Id, token, 100, null, Guid.NewGuid(), CancellationToken.None);
             Assert.IsType<NotFoundResult>(missing.Result);
+            var scoped = await controller.GetForEvent(ev.Id, folderToken, 100, null, null, CancellationToken.None);
+            var folderGallery = Assert.IsType<PublicGalleryController.PublicGallery>(Assert.IsType<OkObjectResult>(scoped.Result).Value);
+            Assert.Equal(folder.Id, folderGallery.SharedFolderId);
+            Assert.Equal(60, folderGallery.PhotoCount);
+            Assert.All(folderGallery.Photos, photo => Assert.Equal(folder.Id, photo.FolderId));
+            Assert.Equal(folder.Id, Assert.Single(folderGallery.Folders).Id);
+            var escape = await controller.GetForEvent(ev.Id, folderToken, 100, null, Guid.NewGuid(), CancellationToken.None);
+            Assert.IsType<NotFoundResult>(escape.Result);
         }
 
         var concurrent = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => Page(null)));

@@ -80,6 +80,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.PinHash).HasMaxLength(256);
             entity.HasIndex(x => x.TokenHash).IsUnique();
             entity.HasIndex(x => new { x.EventId, x.ExpiresAt });
+            entity.HasIndex(x => new { x.EventId, x.FolderId });
             entity.HasOne(x => x.Event).WithMany(x => x.AccessLinks)
                 .HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Restrict);
         });
@@ -101,12 +102,16 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
                 table.HasCheckConstraint("ck_photos_size_positive", "\"SizeBytes\" > 0");
                 table.HasCheckConstraint("ck_photos_gallery_size_positive", "\"GallerySizeBytes\" IS NULL OR \"GallerySizeBytes\" > 0");
                 table.HasCheckConstraint("ck_photos_thumbnail_size_positive", "\"ThumbnailSizeBytes\" IS NULL OR \"ThumbnailSizeBytes\" > 0");
-                table.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('uploading','uploaded','processing','ready','failed','deleting','deleted')");
+                table.HasCheckConstraint("ck_photos_status", "\"Status\" IN ('uploading','uploaded','processing','ready','failed','deleting','deleted','duplicate')");
                 table.HasCheckConstraint("ck_photos_width_positive", "\"Width\" IS NULL OR \"Width\" > 0");
                 table.HasCheckConstraint("ck_photos_height_positive", "\"Height\" IS NULL OR \"Height\" > 0");
             });
             entity.HasKey(x => x.Id);
             entity.Property(x => x.ObjectKey).HasMaxLength(1024).IsRequired();
+            entity.Property(x => x.ContentHash).HasMaxLength(64);
+            entity.HasIndex(x => new { x.EventId, x.ContentHash }).IsUnique()
+                .HasFilter("\"ContentHash\" IS NOT NULL AND \"Status\" = 'ready'");
+            entity.HasIndex(x => new { x.UploadedByPhotographerId, x.ContentHash, x.Status });
             entity.HasOne<EventFolder>().WithMany().HasForeignKey(x => x.FolderId).OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(x => new { x.EventId, x.FolderId, x.CreatedAt, x.Id });
             entity.Property(x => x.UploadObjectKey).HasMaxLength(1024);

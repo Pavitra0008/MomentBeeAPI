@@ -24,7 +24,8 @@ public sealed class GuestWatermarkController(
         var now = DateTimeOffset.UtcNow;
         var photo = await db.Photos.AsNoTracking()
             .Where(p => p.Id == photoId && p.Status == "ready" && p.Event.Status == "active" && p.Event.GuestGalleryEnabled
-                && p.Event.AccessLinks.Any(l => l.TokenHash == hash && l.RevokedAt == null && (l.ExpiresAt == null || l.ExpiresAt > now))
+                && p.Event.AccessLinks.Any(l => l.TokenHash == hash && l.RevokedAt == null && (l.ExpiresAt == null || l.ExpiresAt > now)
+                    && (l.FolderId == null || l.FolderId == p.FolderId))
                 && p.Event.Photographer.WatermarkEnabled)
             .Select(p => new
             {

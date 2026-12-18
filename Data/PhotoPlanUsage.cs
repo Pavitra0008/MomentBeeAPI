@@ -18,6 +18,6 @@ public static class PhotoPlanUsage
     {
         var cutoff = now - ReservationLifetime;
         return db.Photos.LongCountAsync(x => x.Event.PhotographerId == photographerId && x.CreatedAt >= startsAt
-            && x.Status != "failed" && (x.Status != "uploading" || x.CreatedAt >= cutoff), cancellationToken);
+            && x.Status != "failed" && x.Status != "duplicate" && (x.Status != "uploading" || x.CreatedAt >= cutoff), cancellationToken);
     }
 }
