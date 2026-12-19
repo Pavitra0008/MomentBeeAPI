@@ -272,6 +272,36 @@ namespace MomentBee.Api.Data.Migrations
                     b.ToTable("external_identities", (string)null);
                 });
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.LocalCredential", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid>("PhotographerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PhotographerId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId")
+                        .IsUnique();
+
+                    b.ToTable("local_credentials", (string)null);
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.PaymentOrder", b =>
                 {
                     b.Property<Guid>("Id")
@@ -616,6 +646,17 @@ namespace MomentBee.Api.Data.Migrations
                 {
                     b.HasOne("MomentBee.Api.Data.Entities.Photographer", "Photographer")
                         .WithMany("ExternalIdentities")
+                        .HasForeignKey("PhotographerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Photographer");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.LocalCredential", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Photographer", "Photographer")
+                        .WithMany()
                         .HasForeignKey("PhotographerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();

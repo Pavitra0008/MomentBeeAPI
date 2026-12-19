@@ -5,6 +5,7 @@ namespace MomentBee.Api.Data;
 
 public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> options) : DbContext(options)
 {
+    public DbSet<LocalCredential> LocalCredentials => Set<LocalCredential>();
     public DbSet<Photographer> Photographers => Set<Photographer>();
     public DbSet<ExternalIdentity> ExternalIdentities => Set<ExternalIdentity>();
     public DbSet<Event> Events => Set<Event>();
@@ -45,6 +46,17 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.WatermarkText).HasMaxLength(80);
             entity.Property(x => x.CreatedAt).HasColumnType("timestamp with time zone");
             entity.Property(x => x.UpdatedAt).HasColumnType("timestamp with time zone");
+        });
+
+        modelBuilder.Entity<LocalCredential>(entity =>
+        {
+            entity.ToTable("local_credentials");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.UserId).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
+            entity.HasIndex(x => x.UserId).IsUnique();
+            entity.HasIndex(x => x.PhotographerId).IsUnique();
+            entity.HasOne(x => x.Photographer).WithMany().HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<ExternalIdentity>(entity =>
