@@ -87,6 +87,17 @@ public sealed class R2PhotoStorage(IConfiguration configuration) : IDisposable
         }, cancellationToken);
     }
 
+    public async Task UploadOriginalAsync(string key, string filePath, string contentType, CancellationToken cancellationToken)
+    {
+        await using var input = File.OpenRead(filePath);
+        await Client.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = Bucket, Key = key, InputStream = input, ContentType = contentType,
+            DisablePayloadSigning = true, DisableDefaultChecksumValidation = true,
+            Headers = { CacheControl = "private, no-store" }
+        }, cancellationToken);
+    }
+
     public async Task UploadImageAsync(string key, string filePath, CancellationToken cancellationToken)
     {
         await using var input = File.OpenRead(filePath);

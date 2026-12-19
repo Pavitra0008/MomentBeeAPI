@@ -20,7 +20,7 @@ internal static class PhotoFileDownloads
     {
         var photos = await db.Photos.AsNoTracking()
             .Where(p => p.EventId == eventId && p.Status == "ready" && ids.Contains(p.Id))
-            .Select(p => new { p.Id, p.OriginalFilename, p.ObjectKey, p.GalleryObjectKey, p.ContentType })
+            .Select(p => new { p.Id, p.OriginalFilename, p.ObjectKey, p.GalleryObjectKey, p.OriginalObjectKey, p.ContentType })
             .ToListAsync(ct);
         if (photos.Count != ids.Count) return [];
 
@@ -29,9 +29,10 @@ internal static class PhotoFileDownloads
             var name = Path.GetFileName((p.OriginalFilename ?? $"photo-{p.Id:N}").Replace('\\', '/'));
             name = new string(name.Where(c => !char.IsControl(c) && c != '"' && c != ';').ToArray());
             if (string.IsNullOrWhiteSpace(name)) name = $"photo-{p.Id:N}";
-            if (p.GalleryObjectKey is not null) name = Path.ChangeExtension(name, ".webp");
-            var key = p.GalleryObjectKey ?? p.ObjectKey;
-            var type = p.GalleryObjectKey is not null ? "image/webp" : p.ContentType;
+            var fallback = p.OriginalObjectKey is null && p.GalleryObjectKey is not null;
+            if (fallback) name = Path.ChangeExtension(name, ".webp");
+            var key = p.OriginalObjectKey ?? p.GalleryObjectKey ?? p.ObjectKey;
+            var type = fallback ? "image/webp" : p.ContentType;
             return new PhotoFileDownload(p.Id, name, storage.CreateDownloadUrl(key, name, type));
         }).ToArray();
     }
@@ -156,11 +157,11 @@ public sealed class GuestPhotoDownloadsController(
         if (enabled)
         {
             var photos = await db.Photos.AsNoTracking().Where(p => p.EventId == link.EventId && p.Status == "ready" && ids.Contains(p.Id))
-                .Select(p => new { p.Id, p.OriginalFilename }).ToListAsync(ct);
+                .Select(p => new { p.Id, p.OriginalFilename, p.OriginalObjectKey }).ToListAsync(ct);
             if (photos.Count != ids.Length) return BadRequest(new { error = "One or more selected photos are unavailable." });
             return Ok(photos.Select(p => new PhotoFileDownload(p.Id,
                 Path.ChangeExtension(Path.GetFileName((p.OriginalFilename ?? $"photo-{p.Id:N}").Replace('\\', '/')), ".webp"),
-                GuestWatermarkController.BuildUrl(token, p.Id, "display", true))).ToArray());
+                GuestWatermarkController.BuildUrl(token, p.Id, p.OriginalObjectKey != null ? "original" : "display", true))).ToArray());
         }
         var files = await PhotoFileDownloads.GetAsync(db, storage, link.EventId, ids, ct);
         return files.Length == ids.Length ? Ok(files) : BadRequest(new { error = "One or more selected photos are unavailable." });

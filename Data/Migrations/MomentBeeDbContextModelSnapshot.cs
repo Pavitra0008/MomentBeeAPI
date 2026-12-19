@@ -375,6 +375,10 @@ namespace MomentBee.Api.Data.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<string>("OriginalObjectKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
                     b.Property<int>("ProcessingAttempts")
                         .HasColumnType("integer");
 

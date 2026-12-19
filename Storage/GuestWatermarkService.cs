@@ -8,6 +8,7 @@ namespace MomentBee.Api.Storage;
 public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
 {
     private readonly SemaphoreSlim rendering = new(4, 4);
+    private readonly SemaphoreSlim originalRendering = new(1, 1);
     private readonly MemoryCache knownObjects = new(new MemoryCacheOptions { SizeLimit = 20_000 });
     private static readonly Lazy<SKTypeface> WatermarkTypeface = new(() =>
     {
@@ -22,7 +23,8 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("v2-script-corners:" + text)))[..24].ToLowerInvariant();
         var key = $"events/{eventId:N}/watermarks/{hash}/{photoId:N}/{variant}.webp";
         if (knownObjects.TryGetValue(key, out _)) return key;
-        await rendering.WaitAsync(ct);
+        var gate = variant == "original" ? originalRendering : rendering;
+        await gate.WaitAsync(ct);
         try
         {
             if (knownObjects.TryGetValue(key, out _)) return key;
@@ -39,9 +41,12 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
             input.Position = 0;
             using var codec = SKCodec.Create(input);
             if (codec is null || codec.Info.Width < 1 || codec.Info.Height < 1 ||
-                (long)codec.Info.Width * codec.Info.Height > 16_000_000)
+                (long)codec.Info.Width * codec.Info.Height > (variant == "original" ? 50_000_000 : 16_000_000))
                 throw new InvalidDataException("Watermark source dimensions are invalid.");
-            using var bitmap = SKBitmap.Decode(codec) ?? throw new InvalidDataException("Could not decode watermark source.");
+            using var decoded = SKBitmap.Decode(codec) ?? throw new InvalidDataException("Could not decode watermark source.");
+            using var oriented = variant == "original" && codec.EncodedOrigin != SKEncodedOrigin.TopLeft
+                ? OrientOriginal(decoded, codec.EncodedOrigin) : null;
+            var bitmap = oriented ?? decoded;
             using var canvas = new SKCanvas(bitmap);
             using var font = new SKFont(WatermarkTypeface.Value, Math.Max(12, bitmap.Width * .07f));
             using var foreground = new SKPaint { Color = SKColors.White.WithAlpha(210), IsAntialias = true };
@@ -87,7 +92,19 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
             Remember(key);
             return key;
         }
-        finally { rendering.Release(); }
+        finally { gate.Release(); }
+    }
+
+    private static SKBitmap OrientOriginal(SKBitmap source, SKEncodedOrigin orientation)
+    {
+        var (width, height) = PhotoProcessingWorker.GetOrientedSize(source.Width, source.Height, orientation);
+        var result = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(result);
+        canvas.Clear(SKColors.Transparent);
+        canvas.SetMatrix(PhotoProcessingWorker.CreateTransform(orientation, source.Width, source.Height, 1));
+        canvas.DrawBitmap(source, new SKRect(0, 0, source.Width, source.Height), new SKSamplingOptions(SKFilterMode.Nearest));
+        canvas.Flush();
+        return result;
     }
     private void Remember(string key) => knownObjects.Set(key, true, new MemoryCacheEntryOptions
     {
@@ -99,6 +116,7 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
     {
         knownObjects.Dispose();
         rendering.Dispose();
+        originalRendering.Dispose();
     }
 }
 

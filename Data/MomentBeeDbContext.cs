@@ -115,6 +115,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.HasOne<EventFolder>().WithMany().HasForeignKey(x => x.FolderId).OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(x => new { x.EventId, x.FolderId, x.CreatedAt, x.Id });
             entity.Property(x => x.UploadObjectKey).HasMaxLength(1024);
+            entity.Property(x => x.OriginalObjectKey).HasMaxLength(1024);
             entity.Property(x => x.GalleryObjectKey).HasMaxLength(1024);
             entity.Property(x => x.ThumbnailObjectKey).HasMaxLength(1024);
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();

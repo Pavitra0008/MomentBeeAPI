@@ -58,7 +58,7 @@ public sealed class DownloadArchiveWorker(
             var photos = await db.DownloadJobPhotos.AsNoTracking()
                 .Where(x => x.DownloadJobId == jobId && x.Photo.Status == "ready")
                 .OrderBy(x => x.Photo.CreatedAt)
-                .Select(x => new { x.Photo.ObjectKey, x.Photo.GalleryObjectKey, x.Photo.Id, x.Photo.OriginalFilename })
+                .Select(x => new { x.Photo.ObjectKey, x.Photo.GalleryObjectKey, x.Photo.OriginalObjectKey, x.Photo.Id, x.Photo.OriginalFilename })
                 .ToListAsync(cancellationToken);
             if (photos.Count == 0) throw new InvalidOperationException("The download job no longer contains ready photos.");
 
@@ -70,11 +70,11 @@ public sealed class DownloadArchiveWorker(
                     cancellationToken.ThrowIfCancellationRequested();
                     var original = Path.GetFileName(photo.OriginalFilename ?? string.Empty);
                     if (string.IsNullOrWhiteSpace(original)) original = $"photo-{photo.Id:N}.jpg";
-                    var useGalleryDerivative = photo.GalleryObjectKey is not null;
+                    var useGalleryDerivative = photo.OriginalObjectKey is null && photo.GalleryObjectKey is not null;
                     if (useGalleryDerivative) original = Path.ChangeExtension(original, ".webp");
                     var entry = archive.CreateEntry($"{photo.Id:N}-{original}", CompressionLevel.NoCompression);
                     await using var entryStream = entry.Open();
-                    await storage.CopyObjectToAsync(useGalleryDerivative ? photo.GalleryObjectKey! : photo.ObjectKey, entryStream, cancellationToken);
+                    await storage.CopyObjectToAsync(photo.OriginalObjectKey ?? photo.GalleryObjectKey ?? photo.ObjectKey, entryStream, cancellationToken);
                 }
             }
 

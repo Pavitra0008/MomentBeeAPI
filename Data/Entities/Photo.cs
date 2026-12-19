@@ -9,6 +9,7 @@ public sealed class Photo
     public Guid UploadedByPhotographerId { get; set; }
     public required string ObjectKey { get; set; }
     public string? UploadObjectKey { get; set; }
+    public string? OriginalObjectKey { get; set; }
     public string? GalleryObjectKey { get; set; }
     public string? ThumbnailObjectKey { get; set; }
     public string? OriginalFilename { get; set; }

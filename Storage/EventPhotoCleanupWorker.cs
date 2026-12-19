@@ -41,7 +41,7 @@ public sealed class EventPhotoCleanupWorker(
                 if (photo is null) continue;
                 var referenced = await db.Photos.AnyAsync(p => p.Id != photo.Id && p.UploadedByPhotographerId == photo.UploadedByPhotographerId
                     && p.ContentHash == photo.ContentHash && p.Status == "ready", ct);
-                var keys = new[] { photo.ObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey, photo.UploadObjectKey }
+                var keys = new[] { photo.ObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey, photo.UploadObjectKey, photo.OriginalObjectKey }
                     .Where(k => k != null && (!referenced || !k.StartsWith("shared/", StringComparison.Ordinal)));
                 await storage.DeletePhotoObjectsAsync(photo.EventId, photo.Id, keys, ct);
                 if (DateTimeOffset.UtcNow - photo.UpdatedAt >= FinalSweepDelay)
@@ -61,7 +61,7 @@ public sealed class EventPhotoCleanupWorker(
             try
             {
                 await storage.DeletePhotoObjectsAsync(photo.EventId, photo.Id,
-                    [photo.ObjectKey, photo.UploadObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey], ct);
+                    [photo.ObjectKey, photo.UploadObjectKey, photo.GalleryObjectKey, photo.ThumbnailObjectKey, photo.OriginalObjectKey], ct);
                 if (DateTimeOffset.UtcNow - photo.UpdatedAt >= FinalSweepDelay)
                 {
                     photo.Status = "deleted";
@@ -87,10 +87,11 @@ public sealed class EventPhotoCleanupWorker(
                         (!p.ObjectKey.StartsWith(prefix) ||
                          (p.UploadObjectKey != null && !p.UploadObjectKey.StartsWith(prefix)) ||
                          (p.GalleryObjectKey != null && !p.GalleryObjectKey.StartsWith(prefix)) ||
-                         (p.ThumbnailObjectKey != null && !p.ThumbnailObjectKey.StartsWith(prefix))))
-                    .Select(p => new { p.ObjectKey, p.UploadObjectKey, p.GalleryObjectKey, p.ThumbnailObjectKey })
+                         (p.ThumbnailObjectKey != null && !p.ThumbnailObjectKey.StartsWith(prefix)) ||
+                         (p.OriginalObjectKey != null && !p.OriginalObjectKey.StartsWith(prefix))))
+                    .Select(p => new { p.ObjectKey, p.UploadObjectKey, p.GalleryObjectKey, p.ThumbnailObjectKey, p.OriginalObjectKey })
                     .ToListAsync(ct);
-                var outsidePrefix = legacyKeys.SelectMany(p => new[] { p.ObjectKey, p.UploadObjectKey, p.GalleryObjectKey, p.ThumbnailObjectKey })
+                var outsidePrefix = legacyKeys.SelectMany(p => new[] { p.ObjectKey, p.UploadObjectKey, p.GalleryObjectKey, p.ThumbnailObjectKey, p.OriginalObjectKey })
                     .Where(key => key != null && !key.StartsWith(prefix, StringComparison.Ordinal)).Distinct().ToArray();
                 await Parallel.ForEachAsync(outsidePrefix, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
                     async (key, token) => await storage.DeleteObjectAsync(key!, token));

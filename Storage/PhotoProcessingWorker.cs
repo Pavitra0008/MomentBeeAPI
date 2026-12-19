@@ -156,10 +156,19 @@ public sealed class PhotoProcessingWorker(
 
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             await LockPhotoAssetsAsync(db, photo.UploadedByPhotographerId, cancellationToken);
-            var sameEvent = !claim.IsLegacyReadyPhoto && await db.Photos.AnyAsync(p =>
+            var sameEvent = claim.IsLegacyReadyPhoto ? null : await db.Photos.AsNoTracking().FirstOrDefaultAsync(p =>
                 p.EventId == photo.EventId && p.ContentHash == contentHash && p.Status == "ready", cancellationToken);
-            if (sameEvent)
+            if (sameEvent is not null)
             {
+                if (sameEvent.OriginalObjectKey is null)
+                {
+                    var originalKey = $"{PhotoContentIdentity.SharedPrefix(photo.UploadedByPhotographerId, contentHash)}/original";
+                    var contentType = OriginalContentType(codec.EncodedFormat);
+                    await storage.UploadOriginalAsync(originalKey, sourcePath, contentType, cancellationToken);
+                    await db.Photos.Where(p => p.UploadedByPhotographerId == photo.UploadedByPhotographerId
+                            && p.ContentHash == contentHash && p.Status == "ready" && p.OriginalObjectKey == null)
+                        .ExecuteUpdateAsync(update => update.SetProperty(p => p.OriginalObjectKey, originalKey), cancellationToken);
+                }
                 photo.Status = "duplicate";
                 photo.ProcessingStartedAt = null;
                 photo.UpdatedAt = DateTimeOffset.UtcNow;
@@ -174,6 +183,17 @@ public sealed class PhotoProcessingWorker(
             var prefix = shared ? PhotoContentIdentity.SharedPrefix(photo.UploadedByPhotographerId, contentHash) : $"events/{photo.EventId:N}/photos/{photo.Id:N}";
             var targetDisplay = existing?.GalleryObjectKey ?? $"{prefix}/display.webp";
             var targetThumbnail = existing?.ThumbnailObjectKey ?? $"{prefix}/thumbnail.webp";
+            var targetOriginal = existing?.OriginalObjectKey ?? $"{prefix}/original";
+            var originalContentType = OriginalContentType(codec.EncodedFormat);
+            if (existing?.OriginalObjectKey is null)
+            {
+                await storage.UploadOriginalAsync(targetOriginal, sourcePath, originalContentType, cancellationToken);
+                // A previously optimized copy can gain its original when the same file is uploaded again.
+                if (shared && existing is not null)
+                    await db.Photos.Where(p => p.UploadedByPhotographerId == photo.UploadedByPhotographerId
+                            && p.ContentHash == contentHash && p.Status == "ready" && p.OriginalObjectKey == null)
+                        .ExecuteUpdateAsync(update => update.SetProperty(p => p.OriginalObjectKey, targetOriginal), cancellationToken);
+            }
             if (existing is null)
             {
                 // Only legacy, photo-owned keys may be deleted by the failure handler.
@@ -186,6 +206,8 @@ public sealed class PhotoProcessingWorker(
 
             photo.GalleryObjectKey = finalDisplay;
             photo.ThumbnailObjectKey = finalThumbnail;
+            photo.OriginalObjectKey = targetOriginal;
+            photo.ContentType = originalContentType;
             photo.ObjectKey = finalDisplay;
             if (shared) photo.ContentHash = contentHash;
             photo.UploadObjectKey = sourceObjectKey;
@@ -202,7 +224,8 @@ public sealed class PhotoProcessingWorker(
                 photo.Id, displayWidth, displayHeight, photo.SizeBytes, displaySize, thumbnailSize, timer.ElapsedMilliseconds);
             try
             {
-                await storage.DeleteObjectAsync(sourceObjectKey, cancellationToken);
+                if (sourceObjectKey != targetOriginal)
+                    await storage.DeleteObjectAsync(sourceObjectKey, cancellationToken);
                 photo.UploadObjectKey = null;
                 photo.UpdatedAt = DateTimeOffset.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
@@ -242,6 +265,13 @@ public sealed class PhotoProcessingWorker(
     internal static Task<int> LockPhotoAssetsAsync(MomentBeeDbContext db, Guid photographerId, CancellationToken ct) =>
         db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({photographerId.ToString()}, 0))", ct);
+
+    private static string OriginalContentType(SKEncodedImageFormat format) => format switch
+    {
+        SKEncodedImageFormat.Jpeg => "image/jpeg",
+        SKEncodedImageFormat.Png => "image/png",
+        _ => "image/webp"
+    };
 
     private async Task CleanupUnneededR2ObjectsAsync(CancellationToken cancellationToken)
     {
@@ -295,7 +325,8 @@ public sealed class PhotoProcessingWorker(
             if (unusedKey is null) continue;
             try
             {
-                await storage.DeleteObjectAsync(unusedKey, cancellationToken);
+                if (unusedKey != photo.OriginalObjectKey)
+                    await storage.DeleteObjectAsync(unusedKey, cancellationToken);
                 if (photo.ObjectKey == unusedKey) photo.ObjectKey = photo.GalleryObjectKey!;
                 if (photo.UploadObjectKey == unusedKey) photo.UploadObjectKey = null;
                 photo.UpdatedAt = DateTimeOffset.UtcNow;
@@ -372,7 +403,7 @@ public sealed class PhotoProcessingWorker(
         return new FileInfo(outputPath).Length;
     }
 
-    private static SKMatrix CreateTransform(SKEncodedOrigin orientation, int width, int height, double scale)
+    internal static SKMatrix CreateTransform(SKEncodedOrigin orientation, int width, int height, double scale)
     {
         var (a, b, c, d, e, f) = orientation switch
         {
@@ -389,7 +420,7 @@ public sealed class PhotoProcessingWorker(
         return new SKMatrix(a * factor, b * factor, c * factor, d * factor, e * factor, f * factor, 0, 0, 1);
     }
 
-    private static (int Width, int Height) GetOrientedSize(int width, int height, SKEncodedOrigin orientation) =>
+    internal static (int Width, int Height) GetOrientedSize(int width, int height, SKEncodedOrigin orientation) =>
         orientation is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom
             ? (height, width)
             : (width, height);
