@@ -31,10 +31,12 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
         [FromQuery] int pageSize = DefaultPageSize,
         [FromQuery] string? cursor = null,
         [FromQuery] Guid? folderId = null,
+        [FromQuery] bool unfiled = false,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetPhotographerId(out var photographerId)) return Unauthorized();
         if (pageSize is < 1 or > MaxPageSize) return BadRequest(new { error = $"pageSize must be between 1 and {MaxPageSize}." });
+        if (unfiled && folderId.HasValue) return BadRequest(new { error = "Choose a folder or unfiled photos." });
         if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is not configured yet." });
         var ownsEvent = await db.Events.AnyAsync(x => x.Id == eventId && x.PhotographerId == photographerId && x.Status != "deleted", cancellationToken);
         if (!ownsEvent) return NotFound();
@@ -49,6 +51,7 @@ public sealed class PhotosController(MomentBeeDbContext db, R2PhotoStorage stora
 
         var query = db.Photos.AsNoTracking().Where(x => x.EventId == eventId && x.Status == "ready");
         if (folderId.HasValue) query = query.Where(x => x.FolderId == folderId);
+        else if (unfiled) query = query.Where(x => x.FolderId == null);
         if (beforeCreatedAt.HasValue)
         {
             var createdAt = beforeCreatedAt.Value;

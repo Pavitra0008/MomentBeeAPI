@@ -109,8 +109,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
     {
         if (token.Length is < 32 or > 128) return NotFound();
         if (pageSize is < 1 or > 100) return BadRequest(new { error = "pageSize must be between 1 and 100." });
-        // Requests without pagination retain the original response for older deployed clients.
-        int? limit = pageSize ?? (cursor is null ? null : 50);
+        int? limit = pageSize ?? 30;
         DateTimeOffset before = default;
         Guid beforeId = default;
         if (cursor is not null && !TryDecodeCursor(cursor, out before, out beforeId))
