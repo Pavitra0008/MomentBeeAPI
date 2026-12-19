@@ -19,8 +19,8 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
 
     public async Task<string> GetOrCreateAsync(Guid eventId, Guid photoId, string sourceKey, string text, string variant, CancellationToken ct)
     {
-        // Include the design version so previously cached watermarks are regenerated.
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("v2-script-corners:" + text)))[..24].ToLowerInvariant();
+        // Bump this version when watermark styling changes so cached images are regenerated.
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("v3-small-script-corners:" + text)))[..24].ToLowerInvariant();
         var key = $"events/{eventId:N}/watermarks/{hash}/{photoId:N}/{variant}.webp";
         if (knownObjects.TryGetValue(key, out _)) return key;
         var gate = variant == "original" ? originalRendering : rendering;
@@ -48,7 +48,7 @@ public sealed class GuestWatermarkService(R2PhotoStorage storage) : IDisposable
                 ? OrientOriginal(decoded, codec.EncodedOrigin) : null;
             var bitmap = oriented ?? decoded;
             using var canvas = new SKCanvas(bitmap);
-            using var font = new SKFont(WatermarkTypeface.Value, Math.Max(12, bitmap.Width * .07f));
+            using var font = new SKFont(WatermarkTypeface.Value, Math.Max(10, bitmap.Width * .04f));
             using var foreground = new SKPaint { Color = SKColors.White.WithAlpha(210), IsAntialias = true };
             using var shadow = new SKPaint { Color = SKColors.Black.WithAlpha(155), IsAntialias = true };
             float inset = Math.Max(5, Math.Min(bitmap.Width, bitmap.Height) * .025f);
