@@ -604,6 +604,42 @@ namespace MomentBee.Api.Data.Migrations
                     b.ToTable("portfolio_photos", (string)null);
                 });
 
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PortfolioUpload", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("ObjectKey")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<Guid>("PhotographerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("Position")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ThumbnailKey")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PhotographerId", "CreatedAt");
+
+                    b.ToTable("portfolio_uploads", (string)null);
+                });
+
             modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJob", b =>
                 {
                     b.HasOne("MomentBee.Api.Data.Entities.Event", "Event")
@@ -760,6 +796,15 @@ namespace MomentBee.Api.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Photo");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PortfolioUpload", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Photographer", null)
+                        .WithMany()
+                        .HasForeignKey("PhotographerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJob", b =>
