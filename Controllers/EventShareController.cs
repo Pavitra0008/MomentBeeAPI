@@ -95,7 +95,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
     public sealed record StudioBrand(string? Name, string? ContactEmail, string? Website, string? LogoUrl);
     public sealed record PublicGallery(Guid Id, string Name, string? Location, string? EventType, DateOnly? EventDate,
         string Timezone, IReadOnlyList<PublicPhoto> Photos, StudioBrand? Studio, string? CoverUrl,
-        int PhotoCount, string? NextCursor, bool HasMore, IReadOnlyList<PublicFolder> Folders, Guid? SharedFolderId = null);
+        int PhotoCount, string? NextCursor, bool HasMore, IReadOnlyList<PublicFolder> Folders, Guid? SharedFolderId = null, string Layout = "justified");
 
     [HttpGet("{token}")]
     public Task<ActionResult<PublicGallery>> Get(string token, [FromQuery] int? pageSize, [FromQuery] string? cursor, [FromQuery] Guid? folderId, CancellationToken ct)
@@ -124,7 +124,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
 
         var gallery = await db.Events.AsNoTracking()
             .Where(x => x.Id == link.EventId && x.Status == "active" && x.GuestGalleryEnabled)
-            .Select(x => new { x.Id, x.Name, x.Location, x.EventType, x.EventDate, x.Timezone, x.CoverPhotoId,
+            .Select(x => new { x.Id, x.Name, x.Location, x.EventType, x.EventDate, x.Timezone, x.CoverPhotoId, x.GuestLayout,
                 StudioId = x.PhotographerId, StudioName = x.Photographer.StudioName,
                 StudioEmail = x.Photographer.StudioContactEmail, StudioWebsite = x.Photographer.StudioWebsite,
                 HasStudioLogo = x.Photographer.StudioLogo != null, x.Photographer.WatermarkEnabled,
@@ -176,7 +176,7 @@ public sealed class PublicGalleryController(MomentBeeDbContext db, R2PhotoStorag
         return Ok(new PublicGallery(gallery.Id, gallery.Name, gallery.Location, gallery.EventType, gallery.EventDate,
             gallery.Timezone, photos, new StudioBrand(gallery.StudioName, gallery.StudioEmail, gallery.StudioWebsite,
                 gallery.HasStudioLogo ? $"/api/branding/{gallery.StudioId}/logo?v={gallery.StudioUpdatedAt.ToUnixTimeMilliseconds()}" : null),
-            coverUrl, count, next, hasMore, folders, link.FolderId));
+            coverUrl, count, next, hasMore, folders, link.FolderId, gallery.GuestLayout));
     }
 
     private static string EncodeCursor(DateTimeOffset createdAt, Guid id) =>

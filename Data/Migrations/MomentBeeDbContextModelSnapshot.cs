@@ -128,6 +128,13 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<bool>("GuestGalleryEnabled")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("GuestLayout")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("justified");
+
                     b.Property<string>("Location")
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");

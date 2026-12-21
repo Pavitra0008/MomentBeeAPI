@@ -99,6 +99,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.ToTable("events", table => table.HasCheckConstraint("ck_events_status", "\"Status\" IN ('draft','active','archived','deleting','deleted')"));
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.GuestLayout).HasMaxLength(16).IsRequired().HasDefaultValue("justified");
             entity.Property(x => x.Location).HasMaxLength(160);
             entity.Property(x => x.EventType).HasMaxLength(80);
             entity.Property(x => x.Timezone).HasMaxLength(64).IsRequired();
