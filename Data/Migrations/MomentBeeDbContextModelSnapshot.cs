@@ -495,6 +495,25 @@ namespace MomentBee.Api.Data.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
 
+                    b.Property<string>("PortfolioBio")
+                        .HasMaxLength(1500)
+                        .HasColumnType("character varying(1500)");
+
+                    b.Property<string>("PortfolioContactEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<string>("PortfolioLocation")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<string>("PortfolioName")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<bool>("PortfolioPublished")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("StudioContactEmail")
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
@@ -565,6 +584,24 @@ namespace MomentBee.Api.Data.Migrations
                         {
                             t.HasCheckConstraint("ck_plan_entitlements_status", "\"Status\" IN ('active','past_due','cancelled','expired')");
                         });
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PortfolioPhoto", b =>
+                {
+                    b.Property<Guid>("PhotographerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PhotoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer");
+
+                    b.HasKey("PhotographerId", "PhotoId");
+
+                    b.HasIndex("PhotoId");
+
+                    b.ToTable("portfolio_photos", (string)null);
                 });
 
             modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJob", b =>
@@ -706,6 +743,23 @@ namespace MomentBee.Api.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Photographer");
+                });
+
+            modelBuilder.Entity("MomentBee.Api.Data.Entities.PortfolioPhoto", b =>
+                {
+                    b.HasOne("MomentBee.Api.Data.Entities.Photo", "Photo")
+                        .WithMany()
+                        .HasForeignKey("PhotoId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MomentBee.Api.Data.Entities.Photographer", null)
+                        .WithMany()
+                        .HasForeignKey("PhotographerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Photo");
                 });
 
             modelBuilder.Entity("MomentBee.Api.Data.Entities.DownloadJob", b =>

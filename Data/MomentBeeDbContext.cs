@@ -10,6 +10,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
     public DbSet<ExternalIdentity> ExternalIdentities => Set<ExternalIdentity>();
     public DbSet<Event> Events => Set<Event>();
     public DbSet<EventAccessLink> EventAccessLinks => Set<EventAccessLink>();
+    public DbSet<PortfolioPhoto> PortfolioPhotos => Set<PortfolioPhoto>();
     public DbSet<Photo> Photos => Set<Photo>();
     public DbSet<EventFolder> EventFolders => Set<EventFolder>();
     public DbSet<PlanEntitlement> PlanEntitlements => Set<PlanEntitlement>();
@@ -43,9 +44,21 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.StudioName).HasMaxLength(160);
             entity.Property(x => x.StudioContactEmail).HasMaxLength(320);
             entity.Property(x => x.StudioWebsite).HasMaxLength(500);
+            entity.Property(x => x.PortfolioName).HasMaxLength(160);
+            entity.Property(x => x.PortfolioBio).HasMaxLength(1500);
+            entity.Property(x => x.PortfolioContactEmail).HasMaxLength(320);
+            entity.Property(x => x.PortfolioLocation).HasMaxLength(160);
             entity.Property(x => x.WatermarkText).HasMaxLength(80);
             entity.Property(x => x.CreatedAt).HasColumnType("timestamp with time zone");
             entity.Property(x => x.UpdatedAt).HasColumnType("timestamp with time zone");
+        });
+
+        modelBuilder.Entity<PortfolioPhoto>(entity =>
+        {
+            entity.ToTable("portfolio_photos");
+            entity.HasKey(x => new { x.PhotographerId, x.PhotoId });
+            entity.HasOne<Photographer>().WithMany().HasForeignKey(x => x.PhotographerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Photo).WithMany().HasForeignKey(x => x.PhotoId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<LocalCredential>(entity =>
