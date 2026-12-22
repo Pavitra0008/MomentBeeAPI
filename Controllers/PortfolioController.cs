@@ -1,4 +1,5 @@
 using System.Net.Mail;
+using System.Text.Json;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -15,7 +16,17 @@ namespace MomentBee.Api.Controllers;
 public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage storage) : ControllerBase
 {
     public sealed record UpdateRequest(string? Name, string? Bio, string? ContactEmail, string? Location,
-        bool Published, Guid[]? PhotoIds, int? CoverX = null, int? CoverY = null, string? Layout = null);
+        bool Published, Guid[]? PhotoIds, int? CoverX = null, int? CoverY = null, string? Layout = null, StudioDetails? Details = null);
+    public sealed record StudioPackage(string Name, string? Price, string? Description);
+    public sealed record StudioReview(string Author, string Quote, string? Context);
+    public sealed record StudioDetails(string? Tagline, string[]? Highlights, StudioPackage[]? Packages, StudioReview[]? Reviews);
+    private static readonly JsonSerializerOptions DetailsJson = new(JsonSerializerDefaults.Web);
+    private static StudioDetails? ReadDetails(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<StudioDetails>(json, DetailsJson); }
+        catch (JsonException) { return null; }
+    }
     public sealed record PortfolioImage(Guid Id, string? Name, string Url, string ThumbnailUrl);
     private Guid? OwnerId => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out var id) ? id : null;
 
@@ -32,7 +43,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
         var uploads = await db.PortfolioUploads.AsNoTracking().Where(x => x.PhotographerId == id).OrderBy(x => x.CreatedAt).ToListAsync(ct);
         return Ok(new { owner.Id, name = owner.PortfolioName ?? owner.StudioName ?? owner.DisplayName,
             bio = owner.PortfolioBio, contactEmail = owner.PortfolioContactEmail, location = owner.PortfolioLocation,
-            published = owner.PortfolioPublished, layout = owner.PortfolioLayout, coverX = owner.PortfolioCoverX, coverY = owner.PortfolioCoverY, photoIds = (await db.PortfolioPhotos.AsNoTracking().Where(x => x.PhotographerId == id).Select(x => new { x.PhotoId, x.Position }).ToListAsync(ct)).Where(x => selected.Any(p => p.Id == x.PhotoId)).Select(x => new { Id = x.PhotoId, x.Position }).Concat(uploads.Where(x => x.Position.HasValue).Select(x => new { x.Id, Position = x.Position!.Value })).OrderBy(x => x.Position).Select(x => x.Id).ToArray(),
+            published = owner.PortfolioPublished, details = ReadDetails(owner.PortfolioDetailsJson), layout = owner.PortfolioLayout, coverX = owner.PortfolioCoverX, coverY = owner.PortfolioCoverY, photoIds = (await db.PortfolioPhotos.AsNoTracking().Where(x => x.PhotographerId == id).Select(x => new { x.PhotoId, x.Position }).ToListAsync(ct)).Where(x => selected.Any(p => p.Id == x.PhotoId)).Select(x => new { Id = x.PhotoId, x.Position }).Concat(uploads.Where(x => x.Position.HasValue).Select(x => new { x.Id, Position = x.Position!.Value })).OrderBy(x => x.Position).Select(x => x.Id).ToArray(),
             uploads = storage.IsConfigured ? uploads.Select(x => Image(x.Id, x.Name, x.ObjectKey, x.ObjectKey, x.ThumbnailKey)).ToArray() : [],
             photos = storage.IsConfigured ? selected.Select(x => Image(x.Id, x.OriginalFilename, x.ObjectKey, x.GalleryObjectKey, x.ThumbnailObjectKey)).ToArray() : [] });
     }
@@ -129,6 +140,12 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
     public async Task<IActionResult> Update(UpdateRequest request, CancellationToken ct)
     {
         if (OwnerId is not Guid id) return Unauthorized();
+        var details = request.Details;
+        if (details is not null && (details.Tagline?.Length > 240
+            || (details.Highlights?.Length ?? 0) > 4 || (details.Highlights?.Any(x => string.IsNullOrWhiteSpace(x) || x.Length > 100) ?? false)
+            || (details.Packages?.Length ?? 0) > 6 || (details.Packages?.Any(x => x is null || string.IsNullOrWhiteSpace(x.Name) || x.Name.Length > 100 || x.Price?.Length > 60 || x.Description?.Length > 500) ?? false)
+            || (details.Reviews?.Length ?? 0) > 8 || (details.Reviews?.Any(x => x is null || string.IsNullOrWhiteSpace(x.Author) || x.Author.Length > 100 || string.IsNullOrWhiteSpace(x.Quote) || x.Quote.Length > 800 || x.Context?.Length > 120) ?? false)))
+            return BadRequest(new { error = "Check the portfolio highlights, packages and reviews for missing or overly long details." });
         if (request.Layout is not null && request.Layout is not ("justified" or "masonry" or "mix" or "feed"))
             return BadRequest(new { error = "Choose a supported portfolio photo layout." });
         if (request.CoverX is < 0 or > 100 || request.CoverY is < 0 or > 100)
@@ -160,6 +177,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
         owner.PortfolioLayout = request.Layout ?? owner.PortfolioLayout;
         owner.PortfolioCoverX = request.CoverX ?? owner.PortfolioCoverX;
         owner.PortfolioCoverY = request.CoverY ?? owner.PortfolioCoverY;
+        owner.PortfolioDetailsJson = details is null ? null : JsonSerializer.Serialize(details, DetailsJson);
         owner.PortfolioPublished = request.Published;
         owner.UpdatedAt = DateTimeOffset.UtcNow;
         await db.PortfolioPhotos.Where(x => x.PhotographerId == id).ExecuteDeleteAsync(ct);
@@ -180,7 +198,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
     public async Task<IActionResult> Public(Guid id, CancellationToken ct)
     {
         var owner = await db.Photographers.AsNoTracking().Where(x => x.Id == id && x.PortfolioPublished)
-            .Select(x => new { x.PortfolioName, x.PortfolioBio, x.PortfolioContactEmail, x.PortfolioLocation, x.PortfolioCoverX, x.PortfolioCoverY, x.PortfolioLayout })
+            .Select(x => new { x.PortfolioName, x.PortfolioBio, x.PortfolioContactEmail, x.PortfolioLocation, x.PortfolioCoverX, x.PortfolioCoverY, x.PortfolioLayout, x.PortfolioDetailsJson })
             .SingleOrDefaultAsync(ct);
         if (owner is null) return NotFound();
         if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is unavailable." });
@@ -195,7 +213,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
             .Concat(uploads.Select(x => new { Position = x.Position!.Value, Image = Image(x.Id, null, x.ObjectKey, x.ObjectKey, x.ThumbnailKey) }))
             .OrderBy(x => x.Position).Select(x => x.Image);
         return Ok(new { name = owner.PortfolioName, bio = owner.PortfolioBio, contactEmail = owner.PortfolioContactEmail,
-            location = owner.PortfolioLocation, coverX = owner.PortfolioCoverX, coverY = owner.PortfolioCoverY, layout = owner.PortfolioLayout, photos = images });
+            location = owner.PortfolioLocation, details = ReadDetails(owner.PortfolioDetailsJson), coverX = owner.PortfolioCoverX, coverY = owner.PortfolioCoverY, layout = owner.PortfolioLayout, photos = images });
     }
 
     private PortfolioImage Image(Guid id, string? name, string key, string? gallery, string? thumbnail) =>

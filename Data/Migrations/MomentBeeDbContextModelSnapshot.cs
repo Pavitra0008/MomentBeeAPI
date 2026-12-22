@@ -516,6 +516,9 @@ namespace MomentBee.Api.Data.Migrations
                     b.Property<int>("PortfolioCoverY")
                         .HasColumnType("integer");
 
+                    b.Property<string>("PortfolioDetailsJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("PortfolioLayout")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
