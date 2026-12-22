@@ -45,6 +45,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.StudioName).HasMaxLength(160);
             entity.Property(x => x.StudioContactEmail).HasMaxLength(320);
             entity.Property(x => x.StudioWebsite).HasMaxLength(500);
+            entity.Property(x => x.PortfolioLayout).HasMaxLength(16).IsRequired().HasDefaultValue("justified");
             entity.Property(x => x.PortfolioName).HasMaxLength(160);
             entity.Property(x => x.PortfolioBio).HasMaxLength(1500);
             entity.Property(x => x.PortfolioContactEmail).HasMaxLength(320);

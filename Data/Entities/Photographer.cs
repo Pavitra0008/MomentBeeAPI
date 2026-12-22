@@ -13,6 +13,7 @@ public sealed class Photographer
     public string? PortfolioBio { get; set; }
     public string? PortfolioContactEmail { get; set; }
     public string? PortfolioLocation { get; set; }
+    public string PortfolioLayout { get; set; } = "justified";
     public int PortfolioCoverX { get; set; } = 50;
     public int PortfolioCoverY { get; set; } = 50;
     public bool PortfolioPublished { get; set; }
