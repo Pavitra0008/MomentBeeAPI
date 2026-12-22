@@ -510,6 +510,12 @@ namespace MomentBee.Api.Data.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
 
+                    b.Property<int>("PortfolioCoverX")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PortfolioCoverY")
+                        .HasColumnType("integer");
+
                     b.Property<string>("PortfolioLocation")
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
