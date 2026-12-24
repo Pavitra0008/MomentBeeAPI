@@ -16,7 +16,8 @@ namespace MomentBee.Api.Controllers;
 public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage storage) : ControllerBase
 {
     public sealed record UpdateRequest(string? Name, string? Bio, string? ContactEmail, string? Location,
-        bool Published, Guid[]? PhotoIds, int? CoverX = null, int? CoverY = null, string? Layout = null, StudioDetails? Details = null);
+        bool Published, Guid[]? PhotoIds, int? CoverX = null, int? CoverY = null, string? Layout = null,
+        StudioDetails? Details = null, string? WhatsAppNumber = null);
     public sealed record StudioPackage(string Name, string? Price, string? Description);
     public sealed record StudioReview(string Author, string Quote, string? Context);
     public sealed record StudioDetails(string? Tagline, string[]? Highlights, StudioPackage[]? Packages, StudioReview[]? Reviews);
@@ -43,6 +44,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
         var uploads = await db.PortfolioUploads.AsNoTracking().Where(x => x.PhotographerId == id).OrderBy(x => x.CreatedAt).ToListAsync(ct);
         return Ok(new { owner.Id, name = owner.PortfolioName ?? owner.StudioName ?? owner.DisplayName,
             bio = owner.PortfolioBio, contactEmail = owner.PortfolioContactEmail, location = owner.PortfolioLocation,
+            whatsappNumber = owner.PortfolioWhatsAppNumber,
             published = owner.PortfolioPublished, details = ReadDetails(owner.PortfolioDetailsJson), layout = owner.PortfolioLayout, coverX = owner.PortfolioCoverX, coverY = owner.PortfolioCoverY, photoIds = (await db.PortfolioPhotos.AsNoTracking().Where(x => x.PhotographerId == id).Select(x => new { x.PhotoId, x.Position }).ToListAsync(ct)).Where(x => selected.Any(p => p.Id == x.PhotoId)).Select(x => new { Id = x.PhotoId, x.Position }).Concat(uploads.Where(x => x.Position.HasValue).Select(x => new { x.Id, Position = x.Position!.Value })).OrderBy(x => x.Position).Select(x => x.Id).ToArray(),
             uploads = storage.IsConfigured ? uploads.Select(x => Image(x.Id, x.Name, x.ObjectKey, x.ObjectKey, x.ThumbnailKey)).ToArray() : [],
             photos = storage.IsConfigured ? selected.Select(x => Image(x.Id, x.OriginalFilename, x.ObjectKey, x.GalleryObjectKey, x.ThumbnailObjectKey)).ToArray() : [] });
@@ -153,6 +155,8 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
         var name = request.Name?.Trim();
         var bio = request.Bio?.Trim();
         var email = request.ContactEmail?.Trim();
+        var whatsAppInput = request.WhatsAppNumber?.Trim();
+        var whatsAppNumber = string.IsNullOrEmpty(whatsAppInput) ? null : new string(whatsAppInput.Where(char.IsAsciiDigit).ToArray());
         var location = request.Location?.Trim();
         var ids = request.PhotoIds ?? [];
         if (string.IsNullOrWhiteSpace(name) || name.Length > 160 || bio?.Length > 1500 || email?.Length > 320
@@ -160,6 +164,9 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
             return BadRequest(new { error = "Enter a name and keep the portfolio within the field and photo limits." });
         if (!string.IsNullOrEmpty(email) && (!MailAddress.TryCreate(email, out var address) || address.Address != email))
             return BadRequest(new { error = "Enter a valid public contact email." });
+        if (!string.IsNullOrEmpty(whatsAppInput) && (whatsAppInput.Any(c => !char.IsAsciiDigit(c) && c is not ('+' or ' ' or '-' or '(' or ')'))
+            || whatsAppNumber is null || whatsAppNumber.Length is < 8 or > 15 || whatsAppNumber[0] == '0'))
+            return BadRequest(new { error = "Enter a WhatsApp number with country code, using 8 to 15 digits." });
         if (request.Published && (string.IsNullOrWhiteSpace(bio) || ids.Length == 0))
             return BadRequest(new { error = "Add a description and at least one photo before publishing." });
         var owner = await db.Photographers.SingleOrDefaultAsync(x => x.Id == id, ct);
@@ -173,6 +180,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
         owner.PortfolioName = name;
         owner.PortfolioBio = bio;
         owner.PortfolioContactEmail = email;
+        if (request.WhatsAppNumber is not null) owner.PortfolioWhatsAppNumber = whatsAppNumber;
         owner.PortfolioLocation = location;
         owner.PortfolioLayout = request.Layout ?? owner.PortfolioLayout;
         owner.PortfolioCoverX = request.CoverX ?? owner.PortfolioCoverX;
@@ -198,7 +206,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
     public async Task<IActionResult> Public(Guid id, CancellationToken ct)
     {
         var owner = await db.Photographers.AsNoTracking().Where(x => x.Id == id && x.PortfolioPublished)
-            .Select(x => new { x.PortfolioName, x.PortfolioBio, x.PortfolioContactEmail, x.PortfolioLocation, x.PortfolioCoverX, x.PortfolioCoverY, x.PortfolioLayout, x.PortfolioDetailsJson })
+            .Select(x => new { x.PortfolioName, x.PortfolioBio, x.PortfolioContactEmail, x.PortfolioWhatsAppNumber, x.PortfolioLocation, x.PortfolioCoverX, x.PortfolioCoverY, x.PortfolioLayout, x.PortfolioDetailsJson })
             .SingleOrDefaultAsync(ct);
         if (owner is null) return NotFound();
         if (!storage.IsConfigured) return StatusCode(503, new { error = "Photo storage is unavailable." });
@@ -213,6 +221,7 @@ public sealed class PortfolioController(MomentBeeDbContext db, R2PhotoStorage st
             .Concat(uploads.Select(x => new { Position = x.Position!.Value, Image = Image(x.Id, null, x.ObjectKey, x.ObjectKey, x.ThumbnailKey) }))
             .OrderBy(x => x.Position).Select(x => x.Image);
         return Ok(new { name = owner.PortfolioName, bio = owner.PortfolioBio, contactEmail = owner.PortfolioContactEmail,
+            whatsappNumber = owner.PortfolioWhatsAppNumber,
             location = owner.PortfolioLocation, details = ReadDetails(owner.PortfolioDetailsJson), coverX = owner.PortfolioCoverX, coverY = owner.PortfolioCoverY, layout = owner.PortfolioLayout, photos = images });
     }
 

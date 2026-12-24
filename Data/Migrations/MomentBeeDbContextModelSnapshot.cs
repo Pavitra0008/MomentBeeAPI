@@ -530,6 +530,10 @@ namespace MomentBee.Api.Data.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
 
+                    b.Property<string>("PortfolioWhatsAppNumber")
+                        .HasMaxLength(15)
+                        .HasColumnType("character varying(15)");
+
                     b.Property<string>("PortfolioName")
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");

@@ -49,6 +49,7 @@ public sealed class MomentBeeDbContext(DbContextOptions<MomentBeeDbContext> opti
             entity.Property(x => x.PortfolioName).HasMaxLength(160);
             entity.Property(x => x.PortfolioBio).HasMaxLength(1500);
             entity.Property(x => x.PortfolioContactEmail).HasMaxLength(320);
+            entity.Property(x => x.PortfolioWhatsAppNumber).HasMaxLength(15);
             entity.Property(x => x.PortfolioLocation).HasMaxLength(160);
             entity.Property(x => x.WatermarkText).HasMaxLength(80);
             entity.Property(x => x.CreatedAt).HasColumnType("timestamp with time zone");

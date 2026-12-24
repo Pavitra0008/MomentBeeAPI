@@ -12,6 +12,7 @@ public sealed class Photographer
     public string? PortfolioName { get; set; }
     public string? PortfolioBio { get; set; }
     public string? PortfolioContactEmail { get; set; }
+    public string? PortfolioWhatsAppNumber { get; set; }
     public string? PortfolioLocation { get; set; }
     public string? PortfolioDetailsJson { get; set; }
     public string PortfolioLayout { get; set; } = "justified";
